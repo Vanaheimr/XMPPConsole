@@ -7,7 +7,7 @@ Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
 `git clone --recurse-submodules` produces — on Windows and Debian 13: **29 of
 29, nothing skipped**, on both. **Nightly** runs the same suite on the same two
-platforms with the three submodules moved to master, because a push to
+platforms with the four submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
 library changed in a way this console can see.
@@ -150,8 +150,8 @@ XMPP client could speak — and where each specification stands — is in
 
 ## Getting started
 
-Ratatoskr, Hermod and Styx are **submodules** under `libs/`, so one clone is
-the whole build:
+Ratatoskr, Hermod, Styx and MetrologicalCBOR.NET are **submodules** under
+`libs/`, so one clone is the whole build:
 
 ```bash
 git clone --recurse-submodules https://github.com/Vanaheimr/XMPPConsole.git
@@ -164,12 +164,13 @@ git submodule update --init
 ```
 
 The submodule URLs are the public `https://github.com/Vanaheimr/…` mirrors, so
-this needs no account and no deploy key. Inside `libs/` the three end up beside
+this needs no account and no deploy key. Inside `libs/` the four end up beside
 each other, which is the layout they expect of one another — Ratatoskr reaches
-for `..\..\Hermod`, Hermod for `..\..\Styx`:
+for `..\..\Hermod`, Hermod for `..\..\Styx`, Styx for
+`..\..\MetrologicalCBOR.NET`:
 
 ```
-libs/Ratatoskr/   libs/Hermod/   libs/Styx/
+libs/Ratatoskr/   libs/Hermod/   libs/Styx/   libs/MetrologicalCBOR.NET/
 ```
 
 The revisions are pinned, so a breaking change upstream does not turn this red
@@ -223,7 +224,7 @@ Build:
 dotnet build XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-or open `XMPPConsole.slnx`, which holds the console, its tests and the three
+or open `XMPPConsole.slnx`, which holds the console, its tests and the four
 libraries as source rather than as references pointing off-screen.
 
 Run — with no arguments it asks for JID, password and WebSocket URI
@@ -867,6 +868,7 @@ Pinned submodules, inside the repository:
 libs/Ratatoskr/                          XMPP protocol: client, server, XEPs, OMEMO
 libs/Hermod/                             network stack: TCP/TLS, HTTP, DNS/SRV, WebSockets
 libs/Styx/                               data flow / pipeline abstractions
+libs/MetrologicalCBOR.NET/               CBOR, and quantities with units
 ```
 
 | Submodule | Repository | Purpose |
@@ -874,9 +876,10 @@ libs/Styx/                               data flow / pipeline abstractions
 | `libs/Ratatoskr` | [Vanaheimr/Ratatoskr](https://github.com/Vanaheimr/Ratatoskr) | The XMPP protocol — everything this console drives |
 | `libs/Hermod` | [Vanaheimr/Hermod](https://github.com/Vanaheimr/Hermod) | Network stack Ratatoskr builds on |
 | `libs/Styx` | [Vanaheimr/Styx](https://github.com/Vanaheimr/Styx) | Data-flow abstractions Hermod builds on |
+| `libs/MetrologicalCBOR.NET` | [Vanaheimr/MetrologicalCBOR.NET](https://github.com/Vanaheimr/MetrologicalCBOR.NET) | CBOR and SI units, which Styx builds on |
 
-The dependency chain runs `XMPPConsole → Ratatoskr → Hermod → Styx`; only the
-first reference is declared here, the rest follow.
+The dependency chain runs `XMPPConsole → Ratatoskr → Hermod → Styx →
+MetrologicalCBOR.NET`; only the first reference is declared here, the rest follow.
 
 The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 (and `…XMPPConsole.ConsoleUI`); the protocol types come from
