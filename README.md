@@ -5,9 +5,9 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **74 of
-74, nothing skipped**, on both. **Nightly** runs the same suite on the same two
-platforms with the four submodules moved to master, because a push to
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **83 of
+83, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
 library changed in a way this console can see.
@@ -150,8 +150,8 @@ XMPP client could speak — and where each specification stands — is in
 
 ## Getting started
 
-Ratatoskr, Hermod, Styx and MetrologicalCBOR.NET are **submodules** under
-`libs/`, so one clone is the whole build:
+Ratatoskr, Hermod, Styx, MetrologicalCBOR.NET and TOTP.NET are **submodules**
+under `libs/`, so one clone is the whole build:
 
 ```bash
 git clone --recurse-submodules https://github.com/Vanaheimr/XMPPConsole.git
@@ -164,13 +164,13 @@ git submodule update --init
 ```
 
 The submodule URLs are the public `https://github.com/Vanaheimr/…` mirrors, so
-this needs no account and no deploy key. Inside `libs/` the four end up beside
+this needs no account and no deploy key. Inside `libs/` the five end up beside
 each other, which is the layout they expect of one another — Ratatoskr reaches
-for `..\..\Hermod`, Hermod for `..\..\Styx`, Styx for
+for `..\..\Hermod`, Hermod for `..\..\Styx` and `..\..\TOTP.NET`, Styx for
 `..\..\MetrologicalCBOR.NET`:
 
 ```
-libs/Ratatoskr/   libs/Hermod/   libs/Styx/   libs/MetrologicalCBOR.NET/
+libs/Ratatoskr/   libs/Hermod/   libs/Styx/   libs/MetrologicalCBOR.NET/   libs/TOTP.NET/
 ```
 
 The revisions are pinned, so a breaking change upstream does not turn this red
@@ -224,7 +224,7 @@ Build:
 dotnet build XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-or open `XMPPConsole.slnx`, which holds the console, its tests and the four
+or open `XMPPConsole.slnx`, which holds the console, its tests and the five
 libraries as source rather than as references pointing off-screen.
 
 Run — with no arguments it asks for JID, password and WebSocket URI
@@ -695,7 +695,8 @@ subscribes, the second who subscribes to a node of your own.
 ### Encryption (XEP-0384)
 
 ```
-/omemo on                       switch OMEMO on for this account
+/omemo on                       switch OMEMO on for this account - from then on it is
+                                on at every start
 /omemo on <jid> <text>          send an encrypted message
 /omemo fingerprints             own and known fingerprints (alias: fp)
 /omemo trust <jid> <device>     confirm a device
@@ -802,7 +803,17 @@ program:
 
 It used to lie next to the executable, where every build configuration was a
 device of its own and cleaning the build threw the identity away. A store still
-lying there is moved the first time `/omemo on` finds none at the new place.
+lying there is moved the first time none is found at the new place.
+
+**Once an account has a store, OMEMO is on at every start.** The keys are opened
+before the connection is made, because the server hands over what was sent in the
+meantime while the connection is still being set up, and only once: opened by
+`/omemo on`, they came too late for every one of those messages. Two things
+follow. A store that cannot be read ends the program instead of letting it
+connect without the keys. And the store belongs to one console at a time - a
+second one for the same account runs without OMEMO and says so, because two
+programs on one ratchet each undo what the other has done. The empty `.lock`
+file beside the store is what they agree by.
 
 **The store file is not encrypted.** Whoever can read it can read along.
 
@@ -897,7 +908,8 @@ XMPPConsole/                             the console application
 ├── XMPPConsole.csproj
 ├── Program.cs                           command line, dispatch, presentation
 ├── EndpointPolicy.cs                    which endpoints are opened at all
-├── OmemoStorePath.cs                    where the OMEMO identity is kept
+├── OmemoStorePath.cs                    where the OMEMO identity is kept, and by whom
+├── EncryptedRoomLines.cs                our own encrypted lines, back from a room
 ├── ChatLogs/                            conversations as text, shared files
 └── ConsoleUI/
     ├── ConsoleOutput.cs                 one lock, one line, one output
@@ -917,6 +929,7 @@ libs/Ratatoskr/                          XMPP protocol: client, server, XEPs, OM
 libs/Hermod/                             network stack: TCP/TLS, HTTP, DNS/SRV, WebSockets
 libs/Styx/                               data flow / pipeline abstractions
 libs/MetrologicalCBOR.NET/               CBOR, and quantities with units
+libs/TOTP.NET/                           time-based one-time passwords
 ```
 
 | Submodule | Repository | Purpose |
@@ -925,9 +938,11 @@ libs/MetrologicalCBOR.NET/               CBOR, and quantities with units
 | `libs/Hermod` | [Vanaheimr/Hermod](https://github.com/Vanaheimr/Hermod) | Network stack Ratatoskr builds on |
 | `libs/Styx` | [Vanaheimr/Styx](https://github.com/Vanaheimr/Styx) | Data-flow abstractions Hermod builds on |
 | `libs/MetrologicalCBOR.NET` | [Vanaheimr/MetrologicalCBOR.NET](https://github.com/Vanaheimr/MetrologicalCBOR.NET) | CBOR and SI units, which Styx builds on |
+| `libs/TOTP.NET` | [Vanaheimr/TOTP.NET](https://github.com/Vanaheimr/TOTP.NET) | Time-based one-time passwords, which Hermod builds on |
 
 The dependency chain runs `XMPPConsole → Ratatoskr → Hermod → Styx →
-MetrologicalCBOR.NET`; only the first reference is declared here, the rest follow.
+MetrologicalCBOR.NET`, with TOTP.NET beside Styx under Hermod; only the first
+reference is declared here, the rest follow.
 
 The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 (and `…XMPPConsole.ConsoleUI`); the protocol types come from
@@ -939,7 +954,7 @@ The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 dotnet test XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-Seventy-four tests, most of them on things that can be got wrong invisibly.
+Eighty-three tests, most of them on things that can be got wrong invisibly.
 
 Seventeen ask whether the input line survives an output that comes unasked — a log
 line written past the prompt looks fine in isolation and only shows up while
@@ -954,17 +969,20 @@ Eight ask which endpoints this client will open at all — `ws://` is
 refused unless `--insecure` says otherwise, which is one comparison and exactly
 the kind of thing that stays silently correct until the day it is silently not.
 
-Sixteen ask whether a stranger's text can pass for somebody else's line, and four
-where the OMEMO identity lies and that an existing one is never overwritten.
+Sixteen ask whether a stranger's text can pass for somebody else's line, and six
+where the OMEMO identity lies, that an existing one is never overwritten and that
+two consoles never share one. Three are about telling a retraction that comes
+back from a room unreadable from a line that does.
 
-The last fourteen start the console as the program it is, against the `XMPPServer` that
+The last eighteen start the console as the program it is, against the `XMPPServer` that
 comes with Ratatoskr, type into it and read what it shows: who spoke in a room,
-what a line without a connection costs, what the log holds, what the exit code
-says. Every one of them was a mistake found by using it.
+what a line without a connection costs, what the log holds, what was sent
+encrypted while nobody was there, what the exit code says. Most of them were a
+mistake found by using it.
 
 NUnit, in the same versions as the other Vanaheimr suites.
 
-All seventy-four run on Windows and on Debian 13, and that is not symmetry for
+All eighty-three run on Windows and on Debian 13, and that is not symmetry for
 its own sake: what a stranger's name becomes as a *file* name is a platform's
 answer. `..\..\Windows` is one segment on Linux and three on Windows, and `NUL`
 is a device on one and an ordinary name on the other. Checked on one platform,

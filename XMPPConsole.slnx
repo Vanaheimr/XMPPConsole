@@ -1,8 +1,8 @@
 <Solution>
   <!--
     Everything here is inside the repository, because everything here is
-    pinned: libs/ holds Styx, Hermod, Ratatoskr and MetrologicalCBOR.NET as
-    submodules, and a clone
+    pinned: libs/ holds Styx, Hermod, TOTP.NET, Ratatoskr and
+    MetrologicalCBOR.NET as submodules, and a clone
     that recurses into them is enough to open this and build it.
 
     Their test suites are named too, the way TCPEchoTestClient and
@@ -21,6 +21,8 @@
     <Project Path="libs/Styx/StyxTests/StyxTests.csproj" />
     <Project Path="libs/MetrologicalCBOR.NET/MetrologicalCBOR/MetrologicalCBOR.csproj" />
     <Project Path="libs/MetrologicalCBOR.NET/MetrologicalCBORTests/MetrologicalCBORTests.csproj" />
+    <Project Path="libs/TOTP.NET/TOTP/TOTP.csproj" />
+    <Project Path="libs/TOTP.NET/TOTPTests/TOTPTests.csproj" />
   </Folder>
   <Project Path="XMPPConsole/XMPPConsole.csproj" />
   <Project Path="XMPPConsole.Tests/XMPPConsole.Tests.csproj" />

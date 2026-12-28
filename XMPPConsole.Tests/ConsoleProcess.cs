@@ -47,6 +47,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         private readonly StringBuilder  shown    = new();
         private readonly Process        process;
         private readonly String         directory;
+        private readonly Boolean        ownsDirectory;
 
         /// <summary>
         /// Everything written so far, on either of the two streams.
@@ -62,14 +63,21 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         public String ChatLogs
             => Path.Combine(directory, "chatlogs");
 
+        /// <summary>
+        /// Where the OMEMO identities are kept.
+        /// </summary>
+        public String Data
+            => Path.Combine(directory, "data");
+
         #endregion
 
         #region Start(Arguments)
 
-        private ConsoleProcess(IEnumerable<String> Arguments)
+        private ConsoleProcess(IEnumerable<String> Arguments, ConsoleProcess? Beside = null)
         {
 
-            directory = Directory.CreateTempSubdirectory("xmppconsole-").FullName;
+            ownsDirectory  = Beside is null;
+            directory      = Beside?.directory ?? Directory.CreateTempSubdirectory("xmppconsole-").FullName;
 
             var start = new ProcessStartInfo("dotnet") {
                             RedirectStandardInput   = true,
@@ -80,7 +88,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                             CreateNoWindow          = true
                         };
 
-            start.Environment[OmemoStorePath.DirectoryVariable] = Path.Combine(directory, "data");
+            start.Environment[OmemoStorePath.DirectoryVariable] = Data;
 
             start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "XMPPConsole.dll"));
 
@@ -101,15 +109,27 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             => new (Arguments);
 
         /// <summary>
+        /// Starts it for this account.
+        /// </summary>
+        /// <param name="Beside">
+        /// One started before, whose directory this one works in as well - and
+        /// which has to be disposed of after it.
+        /// </param>
+        public static ConsoleProcess StartFor(XMPPServer Server, String Account, ConsoleProcess? Beside = null)
+
+            => new (["-j", $"{Account}@{Server.Domain}",
+                     "-p", "pw",
+                     "-w", Server.Uri.ToString(),
+                     "--insecure"],
+                    Beside);
+
+        /// <summary>
         /// Starts it for this account and waits until it takes commands.
         /// </summary>
-        public static async Task<ConsoleProcess> LoggedInAsync(XMPPServer Server, String Account)
+        public static async Task<ConsoleProcess> LoggedInAsync(XMPPServer Server, String Account, ConsoleProcess? Beside = null)
         {
 
-            var console = Start("-j", $"{Account}@{Server.Domain}",
-                                "-p", "pw",
-                                "-w", Server.Uri.ToString(),
-                                "--insecure");
+            var console = StartFor(Server, Account, Beside);
 
             await console.ShowsAsync("Carbons (XEP-0280) with spoofing protection");
 
@@ -237,7 +257,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             process.Dispose();
 
-            Directory.Delete(directory, recursive: true);
+            if (ownsDirectory)
+                Directory.Delete(directory, recursive: true);
 
         }
 

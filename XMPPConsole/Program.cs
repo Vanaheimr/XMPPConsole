@@ -19,6 +19,7 @@
 
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 
 using Microsoft.Extensions.Logging;
 
@@ -156,6 +157,21 @@ class Program
     /// what was sent, and from the receiving thread for what a room handed back.
     /// </remarks>
     private static readonly ConcurrentDictionary<String, (String Id, MessageType Type, Boolean Encrypted)> _lastOwn = [];
+
+    /// <summary>
+    /// XEP-0384: tells our encrypted lines coming back out of a room from the
+    /// retractions coming back the same way.
+    /// </summary>
+    private static readonly EncryptedRoomLines _encryptedRoomLines
+        = new ((room, named) => _lastOwn[room] = (named, MessageType.GroupChat, true));
+
+    /// <summary>
+    /// XEP-0384: the keys of this account, once they have been opened - and
+    /// what keeps a second console from opening them too.
+    /// </summary>
+    private static OmemoFileStore? _omemoStore;
+    private static IDisposable?    _omemoClaim;
+
     private static readonly Lock _voiceLock = new ();
 
     /// <summary>
@@ -266,9 +282,23 @@ class Program
 
             WireUpUserInterface(_client);
 
+            // XEP-0384: before connecting. What was sent encrypted while nobody
+            // was here is delivered while the connection is being set up, and
+            // only once - so /omemo on came too late for every one of them.
+            var hasKeys = OmemoStorePath.Exists(_client.BareJid.ToString(),
+                                                OmemoStorePath.DataDirectory(),
+                                                AppContext.BaseDirectory) &&
+                          OpenOmemoStore(_client);
+
+            if (hasKeys)
+                _client.UseOmemo(_omemoStore!);
+
             await _client.ConnectAsync(cts.Token);
 
             PrintHelp();
+
+            if (hasKeys)
+                await AnnounceOmemoAsync(_client, cts.Token);
 
             await ProcessConsoleInputAsync(cts.Token);
         }
@@ -338,6 +368,8 @@ class Program
             if (_client != null)
                 await _client.DisposeAsync();
 
+            _omemoClaim?.Dispose();
+
             LogWhatNeverCameBack();
         }
 
@@ -365,7 +397,7 @@ class Program
         // XEP-0424 with XEP-0384: our own encrypted line came back out of a
         // room. Unreadable, so it never reaches HandleMessage - but the name
         // the room gave it does, and it is the one /unsay has to use.
-        client.OnOwnRoomLineNamed          += (timestamp, sender, from, sentAs, named, ct) => { _lastOwn[from.Bare.ToString()] = (named, MessageType.GroupChat, true); return Task.CompletedTask; };
+        client.OnOwnRoomLineNamed          += (timestamp, sender, from, sentAs, named, ct) => { _encryptedRoomLines.CameBack(from.Bare.ToString(), sentAs, named); return Task.CompletedTask; };
 
         // XEP-0045: what happens in a room. Dimmed, because none of it is
         // somebody saying something - and left out entirely would make a room
@@ -2189,7 +2221,9 @@ class Program
         else if (last.Type == MessageType.GroupChat)
         {
 
-            var sent = await _client.SendEncryptedRoomRetractionAsync(where.Bare, last.Id);
+            var sent = await _encryptedRoomLines.RetractAsync(
+                                 () => _client.SendEncryptedRoomRetractionAsync(where.Bare, last.Id),
+                                 retraction => retraction.MessageId);
 
             // Somebody joined whom the room does not name, or the room stopped
             // naming everybody. Nothing goes - not the same request in the clear.
@@ -3066,21 +3100,14 @@ class Program
             case "on" when parts.Length == 1:
             {
 
-                // Not beside the program any more, where every build
-                // configuration was a device of its own - see OmemoStorePath.
-                var file = OmemoStorePath.Prepare(client.BareJid.ToString(),
-                                                  OmemoStorePath.DataDirectory(),
-                                                  AppContext.BaseDirectory,
-                                                  out var movedFrom);
+                if (!OpenOmemoStore(client))
+                    return;
 
-                if (movedFrom is not null)
-                    Console.WriteLine($"[*] The store was moved here from {movedFrom}");
-
-                if (await client.EnableOmemoAsync(new OmemoFileStore(file)))
+                if (await client.EnableOmemoAsync(_omemoStore))
                 {
                     Console.WriteLine($"[+] OMEMO on. Device {client.Omemo!.Identity.DeviceId}");
                     Console.WriteLine($"    Own fingerprint: {Grouped(client.Omemo.Fingerprint)}");
-                    Console.WriteLine($"    Store: {file}");
+                    Console.WriteLine($"    Store: {_omemoStore!.Path}");
                     Console.WriteLine("    The file is NOT encrypted - whoever reads it reads along.");
                 }
                 else
@@ -3201,6 +3228,83 @@ class Program
                 return;
 
         }
+
+    }
+
+    /// <summary>
+    /// Opens the keys of this account, where they are not open already.
+    /// </summary>
+    /// <returns>False when another console has them - which has been said then.</returns>
+    /// <exception cref="InvalidDataException">
+    /// When the file cannot be read. At the start that ends the program, and is
+    /// meant to: connecting without the keys would have the server hand over
+    /// what is waiting, once, to somebody who cannot read it.
+    /// </exception>
+    private static Boolean OpenOmemoStore(XMPPClient client)
+    {
+
+        if (_omemoStore is not null)
+            return true;
+
+        // Not beside the program any more, where every build configuration was
+        // a device of its own - see OmemoStorePath.
+        var file = OmemoStorePath.Prepare(client.BareJid.ToString(),
+                                          OmemoStorePath.DataDirectory(),
+                                          AppContext.BaseDirectory,
+                                          out var movedFrom);
+
+        if (movedFrom is not null)
+            Console.WriteLine($"[*] The store was moved here from {movedFrom}");
+
+        var claim = OmemoStorePath.Claim(file);
+
+        if (claim is null)
+        {
+            Console.WriteLine("[!] OMEMO stays off: another console is using the keys of this account.");
+            return false;
+        }
+
+        try
+        {
+            _omemoStore = new OmemoFileStore(file);
+            _omemoClaim = claim;
+            return true;
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException)
+        {
+
+            claim.Dispose();
+
+            throw new InvalidDataException($"The OMEMO keys in {file} cannot be read. " +
+                                            "Whoever moves that file away starts again as a new device.", e);
+
+        }
+
+    }
+
+    /// <summary>
+    /// XEP-0384: tells the others about this device, whose keys are in hand
+    /// already. What goes wrong here costs the announcement and not the session.
+    /// </summary>
+    private static async Task AnnounceOmemoAsync(XMPPClient client, CancellationToken ct)
+    {
+
+        String? why = null;
+
+        try
+        {
+            if (!await client.EnableOmemoAsync(_omemoStore, ct))
+                why = "the server does not accept the device list";
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            why = e.Message;
+        }
+
+        Console.WriteLine(why is null
+                              ? $"[+] OMEMO on. Device {client.Omemo!.Identity.DeviceId}"
+                              : $"[!] OMEMO is on, but this device could not be announced: {why}\n" +
+                                 "    /omemo on tries again.");
 
     }
 

@@ -113,6 +113,44 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         }
 
+        /// <summary>
+        /// Asked at every start, and most of those have never heard of OMEMO.
+        /// </summary>
+        [Test]
+        public void Asking_LeavesNothingBehind()
+        {
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(OmemoStorePath.Exists(Jid, data, former),  Is.False);
+                Assert.That(Directory.Exists(data),                    Is.False);
+            });
+
+            File.WriteAllText(Path.Combine(former, OmemoStorePath.FileNameFor(Jid)), "the identity");
+            Assert.That(OmemoStorePath.Exists(Jid, data, former),      Is.True, "The one beside the program.");
+
+            OmemoStorePath.Prepare(Jid, data, former, out _);
+            Assert.That(OmemoStorePath.Exists(Jid, data, former),      Is.True, "The one brought along.");
+
+        }
+
+        [Test]
+        public void AStore_BelongsToOneAtATime()
+        {
+
+            var file = OmemoStorePath.Prepare(Jid, data, former, out _);
+
+            using (var first = OmemoStorePath.Claim(file))
+            {
+                Assert.That(first,                       Is.Not.Null);
+                Assert.That(OmemoStorePath.Claim(file),  Is.Null, "Two programs would write the same ratchet.");
+            }
+
+            using var next = OmemoStorePath.Claim(file);
+            Assert.That(next, Is.Not.Null, "Given back, it can be had again.");
+
+        }
+
         [Test]
         public void TheDirectory_IsNotTheOneOfTheProgram()
         {

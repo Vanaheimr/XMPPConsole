@@ -69,7 +69,7 @@ jobs:
       # actions/checkout only produces a git clone when it finds a git binary;
       # without one it silently falls back to downloading a source tarball over
       # the REST API, and that path cannot fetch submodules at all. Here that
-      # means it would fetch none of the four libraries, and the build
+      # means it would fetch none of the five libraries, and the build
       # would fail on a missing project reference rather than on anything true.
       #
       # The rest is what a bare debian:13 needs before setup-dotnet can install
@@ -90,7 +90,7 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true
 
-      # One checkout, which is the whole build: libs/ pins Styx, Hermod,
+      # One checkout, which is the whole build: libs/ pins Styx, Hermod, TOTP.NET,
       # Ratatoskr and MetrologicalCBOR.NET, and the gate therefore tests the set a fresh
       # `git clone --recurse-submodules` produces. This briefly checked out four
       # repositories side by side instead, against their current master - an
@@ -98,7 +98,7 @@ jobs:
       # made, and it asked whoever cloned the repository to work the layout out
       # from a restore error.
       #
-      # `true` rather than `recursive`: none of the four carries submodules of
+      # `true` rather than `recursive`: none of the five carries submodules of
       # its own, so today they do the same thing, and `true` cannot quietly grow
       # a second copy of anything if one is added below.
       #
@@ -143,7 +143,7 @@ jobs:
       # decrypting an aesgcm:// URL is checked there too, since D107 moved it
       # where it belongs; what stays here is only whether to fetch at all.
       #
-      # Expect 74 passed, 0 skipped, on both legs. Read anything skipped as a
+      # Expect 83 passed, 0 skipped, on both legs. Read anything skipped as a
       # question, not as noise: the number of skipped tests is the only thing
       # that tells a run which measured something from one which measured
       # nothing.

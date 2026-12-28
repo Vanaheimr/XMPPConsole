@@ -9,7 +9,7 @@ name: Nightly
 # does not touch this repository at all, so the pins keep the gate green through
 # any amount of upstream movement — and they do drift.
 #
-# This workflow moves the four submodules to master before building. Red here
+# This workflow moves the five submodules to master before building. Red here
 # and green there means the library underneath changed in a way this console can
 # see, which is a finding rather than a build failure, and it arrives on the day
 # it was made rather than at the next pin bump.
@@ -75,7 +75,7 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --system core.longpaths true
 
-      # `true` rather than `recursive`, as in ci.yml: none of the four carries
+      # `true` rather than `recursive`, as in ci.yml: none of the five carries
       # submodules of its own, and `true` cannot quietly grow a second copy of
       # anything if one is added.
       - uses: actions/checkout@v7
@@ -100,7 +100,7 @@ jobs:
       # file but a parse error.
       #
       # The revisions go into the step summary because they are the whole
-      # premise of the run: a red night is only readable next to the four SHAs
+      # premise of the run: a red night is only readable next to the five SHAs
       # it was red against, and the run page keeps those long after the log is
       # tedious to open.
       - name: Move the submodules to master
@@ -128,7 +128,7 @@ jobs:
       - name: Build
         run: dotnet build XMPPConsole.Tests/XMPPConsole.Tests.csproj --configuration Release
 
-      # Expect the same 74 passed, 0 skipped the gate owes. A different number
+      # Expect the same 83 passed, 0 skipped the gate owes. A different number
       # against master is the point of the workflow, in either direction: fewer
       # means something stopped being measured.
       - name: Test

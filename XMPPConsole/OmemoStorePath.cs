@@ -77,6 +77,50 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         #endregion
 
+        #region Exists(BareJID, DataDirectory, FormerDirectory)
+
+        /// <summary>
+        /// Whether this account has an identity already, here or at the former
+        /// place. Asking leaves nothing behind.
+        /// </summary>
+        public static Boolean Exists(String  BareJID,
+                                     String  DataDirectory,
+                                     String  FormerDirectory)
+
+            => File.Exists(Path.Combine(DataDirectory,   FileNameFor(BareJID))) ||
+               File.Exists(Path.Combine(FormerDirectory, FileNameFor(BareJID)));
+
+        #endregion
+
+        #region Claim(File)
+
+        /// <summary>
+        /// Takes a store for this program alone, until what is returned is
+        /// disposed of or the program ends.
+        /// </summary>
+        /// <returns>Null when another console has it.</returns>
+        /// <remarks>
+        /// Two programs on one store are one device with two ratchets: each
+        /// writes the whole file as it knows it, and what the other has done
+        /// since is gone.
+        ///
+        /// On a file beside it, because the store itself is replaced with every
+        /// change. That file stays behind and is empty.
+        /// </remarks>
+        public static IDisposable? Claim(String File)
+        {
+            try
+            {
+                return new FileStream(File + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+
+        #endregion
+
         #region Prepare(BareJID, DataDirectory, FormerDirectory, out MovedFrom)
 
         /// <summary>

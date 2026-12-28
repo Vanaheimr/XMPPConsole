@@ -91,7 +91,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         /// Lets the console into a room. There is no room service here, so its
         /// half is put in by hand - as Ratatoskr's own tests do it.
         /// </summary>
-        private async Task EnterRoomAsync(ConsoleProcess Console)
+        /// <param name="NamesItsOccupants">
+        /// Whether the room says who is behind a nickname. Only in one that does
+        /// can anything be encrypted.
+        /// </param>
+        private async Task EnterRoomAsync(ConsoleProcess Console, Boolean NamesItsOccupants = false)
         {
 
             var to       = AliceSession.FullJid;
@@ -112,7 +116,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             String Presence(String Nick, String Status = "")
                 => $"<presence from='{Room}/{Nick}' to='{to}'><x xmlns='http://jabber.org/protocol/muc#user'>" +
-                   $"<item affiliation='member' role='participant'/>{Status}</x></presence>";
+                   $"<item affiliation='member' role='participant'{(NamesItsOccupants ? $" jid='{Nick}@localhost/device'" : "")}/>" +
+                   $"{(NamesItsOccupants ? "<status code='100'/>" : "")}{Status}</x></presence>";
 
             await AliceSession.SendAsync(Presence("bob"));
             await AliceSession.SendAsync(Presence("alice", "<status code='110'/>"));
@@ -129,10 +134,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         /// to everybody under the name of whoever said it, whoever said it
         /// included, and give it a name of its own.
         /// </summary>
-        private void RoomHandsBack()
+        /// <returns>What is released once for everything handed back.</returns>
+        private SemaphoreSlim RoomHandsBack()
         {
 
-            var count = 0;
+            var count       = 0;
+            var handedBack  = new SemaphoreSlim(0);
 
             server.OnStanzaReceived += async (_, _, session, frame, _) =>
             {
@@ -152,8 +159,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                                         new XAttribute("id", $"room-{Interlocked.Increment(ref count)}")));
 
                 await session.SendAsync(stanza.ToString(SaveOptions.DisableFormatting));
+                handedBack.Release();
 
             };
+
+            return handedBack;
 
         }
 
@@ -591,6 +601,200 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 Assert.That(log, Has.One.Match("  >  me  and the answer  \\[answers .+, encrypted\\]$"));
                 Assert.That(Directory.GetFiles(AppContext.BaseDirectory, "omemo-*.json"), Is.Empty);
             });
+
+        }
+
+        #endregion
+
+        #region WhatWasSentEncryptedMeanwhile_CanBeRead()
+
+        /// <summary>
+        /// What was sent encrypted while the console was not running is there
+        /// when it is started again - and OMEMO is on, without anybody asking.
+        /// </summary>
+        /// <remarks>
+        /// The server hands it over while the connection is being set up, and
+        /// only once. The keys were opened by /omemo on, which comes after that.
+        /// </remarks>
+        [Test]
+        public async Task WhatWasSentEncryptedMeanwhile_CanBeRead()
+        {
+
+            await using var bob     = await BobAsync();
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+
+            await using var before  = await AliceAsync();
+            await before.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            // One conversation that has begun, so that both kinds are waiting:
+            // that one going on, and below it another device's first word.
+            await bob.SendEncryptedMessageAsync(Alice, "while here");
+            await before.ShowsAsync("while here");
+            await before.TypeAsync("/quit");
+            await before.ExitsAsync();
+
+            await WaitForAsync(() => server.SessionsOf("alice@localhost").Count == 0);
+
+            Assert.That((await bob.SendEncryptedMessageAsync(Alice, "while away")).Readable, Is.True);
+
+            await using var carol   = new XMPPClient(JID.Parse("carol@localhost"), "pw", server.Uri, NullLoggerFactory.Instance);
+            server.AddAccount("carol");
+            carol.Connection.MinimumSaslMechanism = "SCRAM-SHA-256";
+            await carol.ConnectAsync();
+            Assert.That(await carol.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            Assert.That((await carol.SendEncryptedMessageAsync(Alice, "a first word")).Readable, Is.True);
+
+            await using var after   = await ConsoleProcess.LoggedInAsync(server, "alice", Beside: before);
+
+            await after.ShowsAsync("[+] OMEMO on");
+            await after.ShowsAsync("while away");
+            await after.ShowsAsync("a first word");
+
+            // The same device as before, and it can answer.
+            await after.TypeAsync("/omemo on bob@localhost back again", "encrypted to bob@localhost");
+            await after.TypeAsync("/quit");
+            await after.ExitsAsync();
+
+            String Device(ConsoleProcess Console)
+                => Regex.Match(Console.Shown, @"OMEMO on\. Device (\d+)").Groups[1].Value;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Device(after),                    Is.EqualTo(Device(before)).And.Not.Empty);
+                Assert.That(after.LogOf("bob@localhost"),     Has.One.EndsWith("  <  bob@localhost  while away  [encrypted, handed in late by localhost]"));
+                Assert.That(after.LogOf("carol@localhost"),   Has.One.EndsWith("  <  carol@localhost  a first word  [encrypted, handed in late by localhost]"));
+            });
+
+        }
+
+        private static async Task WaitForAsync(Func<Boolean> Condition)
+        {
+
+            using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+            while (!Condition())
+                await Task.Delay(20, patience.Token);
+
+        }
+
+        #endregion
+
+        #region ASecondConsole_LeavesTheKeysAlone()
+
+        /// <summary>
+        /// Two consoles for one account: the second runs, without OMEMO, and
+        /// says so.
+        /// </summary>
+        [Test]
+        public async Task ASecondConsole_LeavesTheKeysAlone()
+        {
+
+            await using var first   = await AliceAsync();
+            await first.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            await using var second  = await ConsoleProcess.LoggedInAsync(server, "alice", Beside: first);
+
+            Assert.That(second.Shown, Does.Contain("OMEMO stays off: another console is using the keys"));
+
+            await second.TypeAsync("/omemo on",           "OMEMO stays off: another console");
+            await second.TypeAsync("/omemo fingerprints", "/omemo on first.");
+
+            // Once the first has ended they can be had.
+            await first.TypeAsync("/quit");
+            await first.ExitsAsync();
+            await second.TypeAsync("/omemo on",           "[+] OMEMO on");
+
+        }
+
+        #endregion
+
+        #region KeysThatCannotBeRead_EndTheStart()
+
+        /// <summary>
+        /// Connecting without them would have the server hand over what is
+        /// waiting, once, to somebody who cannot read it.
+        /// </summary>
+        [Test]
+        public async Task KeysThatCannotBeRead_EndTheStart()
+        {
+
+            await using var before = await AliceAsync();
+            await before.TypeAsync("/omemo on", "[+] OMEMO on");
+            await before.TypeAsync("/quit");
+            await before.ExitsAsync();
+
+            var file = Path.Combine(before.Data, "omemo-alice_localhost.json");
+            await File.WriteAllTextAsync(file, "{ \"Identity\": ");
+
+            var sessions = 0;
+            server.OnStanzaReceived += (_, _, _, _, _) => { Interlocked.Increment(ref sessions); return Task.CompletedTask; };
+
+            await using var after = ConsoleProcess.StartFor(server, "alice", Beside: before);
+
+            Assert.That(await after.ExitsAsync(), Is.EqualTo(1));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(after.Shown,             Does.Contain($"The OMEMO keys in {file} cannot be read."));
+                Assert.That(sessions,                Is.Zero, "It has connected.");
+                Assert.That(File.ReadAllText(file),  Is.EqualTo("{ \"Identity\": "), "What could be repaired was overwritten.");
+            });
+
+        }
+
+        #endregion
+
+        #region AnEncryptedRetraction_IsNothingToTakeBack()
+
+        /// <summary>
+        /// An encrypted line in a room is taken back once. The retraction comes
+        /// back from the room as well, and is not the next thing to take back.
+        /// </summary>
+        [Test]
+        public async Task AnEncryptedRetraction_IsNothingToTakeBack()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            using var handedBack = RoomHandsBack();
+            await EnterRoomAsync(console, NamesItsOccupants: true);
+
+            // Our own encrypted lines come back without a trace on the screen.
+            // What the room says after one is shown after it was seen to.
+            async Task CameBackAsync(String Marker)
+            {
+                Assert.That(await handedBack.WaitAsync(TimeSpan.FromSeconds(20)), Is.True, "Nothing reached the room.");
+                await RoomSaysAsync("bob", Marker);
+                await console.ShowsAsync(Marker);
+            }
+
+            await console.TypeAsync("a secret",  "Sent to " + Room + "  🔒");
+            await CameBackAsync("marker one");
+
+            await console.TypeAsync("/unsay",    "Taken back (room-1)  🔒");
+            await CameBackAsync("marker two");
+
+            await console.TypeAsync("/unsay",    "Nothing has gone out here");
+
+            // And a line said after that is one again.
+            await console.TypeAsync("another",   "Sent to " + Room + "  🔒");
+            await CameBackAsync("marker three");
+            await console.TypeAsync("/unsay",    "Taken back (room-3)  🔒");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")).Select(line => line[21..]),
+                        Is.EqualTo(new[] {
+                            ">  me  a secret  [encrypted]",
+                            ">  me  took back room-1  [retraction, encrypted]",
+                            ">  me  another  [encrypted]",
+                            ">  me  took back room-3  [retraction, encrypted]"
+                        }));
 
         }
 
