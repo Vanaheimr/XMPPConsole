@@ -15,12 +15,6 @@
  * limitations under the License.
  */
 
-#region Usings
-
-using System.Threading;
-
-#endregion
-
 namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
 {
 
@@ -56,10 +50,20 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
 
         #region Data
 
-        private readonly Lock _lock = new();
+        /// <summary>
+        /// The writer itself, and not an object of our own.
+        /// </summary>
+        /// <remarks>
+        /// <c>Console.Out</c> is a synchronised writer and locks on itself, so
+        /// this makes a bare <c>Console.WriteLine</c> wait as well - and the
+        /// answers to typed commands are several hundred of those. With a lock
+        /// of our own they went into the middle of a message being drawn.
+        /// </remarks>
+        private readonly Object _lock;
         private readonly TextWriter _writer;
         private readonly Func<String> _prompt;
         private readonly Func<Int32> _width;
+        private readonly LineEditor? _editor;
 
         #endregion
 
@@ -79,14 +83,22 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
         /// width - and if there is none (redirected output), zero: then there
         /// is nothing to erase either, because nobody is typing there.
         /// </param>
+        /// <param name="editor">
+        /// The line being typed, which is drawn behind the prompt every time.
+        /// Without one only the prompt comes back, and what had been typed is
+        /// invisible until it is sent.
+        /// </param>
         public ConsoleOutput(Func<String>   prompt,
                              TextWriter?    writer  = null,
-                             Func<Int32>?   width   = null)
+                             Func<Int32>?   width   = null,
+                             LineEditor?    editor  = null)
         {
 
             _prompt  = prompt;
             _writer  = writer ?? Console.Out;
+            _lock    = _writer;
             _width   = width  ?? ConsoleWidth;
+            _editor  = editor;
 
         }
 
@@ -137,11 +149,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
         /// <b>Do not nest:</b> the lock is reentrant, but the inner scope
         /// would already write the prompt on leaving, and the outer one would
         /// put its output behind it.
+        ///
+        /// <b>Never across an <c>await</c>:</b> the lock belongs to a thread,
+        /// and what continues afterwards is usually another one. It cannot
+        /// leave the scope, and nothing is ever written again. That is why the
+        /// scope is a <c>ref struct</c> - the compiler refuses it.
         /// </remarks>
-        public IDisposable Begin()
+        public Scope Begin()
         {
 
-            _lock.Enter();
+            Monitor.Enter(_lock);
 
             try
             {
@@ -149,7 +166,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
             }
             catch
             {
-                _lock.Exit();
+                Monitor.Exit(_lock);
                 throw;
             }
 
@@ -158,13 +175,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
         }
 
         /// <summary>
-        /// The end of an output scope.
+        /// The end of an output scope. One without an output does nothing.
         /// </summary>
-        private sealed class Scope : IDisposable
+        public readonly ref struct Scope : IDisposable
         {
 
-            private readonly ConsoleOutput _output;
-            private Boolean _ended;
+            private readonly ConsoleOutput? _output;
 
             internal Scope(ConsoleOutput output)
             {
@@ -174,19 +190,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
             public void Dispose()
             {
 
-                if (_ended)
+                if (_output is null)
                     return;
-
-                _ended = true;
 
                 try
                 {
-                    _output._writer.Write(_output._prompt());
+                    _output._writer.Write(_output.InputLine());
                     _output._writer.Flush();
                 }
                 finally
                 {
-                    _output._lock.Exit();
+                    Monitor.Exit(_output._lock);
                 }
 
             }
@@ -205,14 +219,113 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
         {
             lock (_lock)
             {
-                _writer.Write(_prompt());
+                _writer.Write(InputLine());
                 _writer.Flush();
             }
         }
 
         #endregion
 
+        #region ReadLine(readKey, remember = true)
+
+        /// <summary>
+        /// Lets somebody type a line, while everything else goes on being
+        /// written above it.
+        /// </summary>
+        /// <param name="readKey">
+        /// Waits for the next key. Called outside the lock - this is the one
+        /// wait in here that lasts as long as a person takes.
+        /// </param>
+        /// <param name="remember">Whether the arrow keys bring the line back.</param>
+        /// <param name="moreKeys">
+        /// Whether a further key is waiting already. Then drawing is left to
+        /// that one - nobody types that fast, so it is something pasted, and
+        /// drawn key by key a long text would take seconds to arrive.
+        /// </param>
+        /// <returns>The line, or null when there will be no further one.</returns>
+        public String? ReadLine(Func<ConsoleKeyInfo>  readKey,
+                                Boolean               remember   = true,
+                                Func<Boolean>?        moreKeys   = null)
+        {
+
+            var editor = _editor
+                             ?? throw new InvalidOperationException("This output has no line to type into.");
+
+            // Not merely the prompt: a command may have written past it.
+            lock (_lock)
+                Redraw();
+
+            while (true)
+            {
+
+                var key     = readKey();
+                var hurry   = moreKeys?.Invoke() ?? false;
+
+                lock (_lock)
+                {
+
+                    var result = editor.Press(key);
+
+                    if (result == LineEditorResult.Editing)
+                    {
+
+                        if (!hurry)
+                            Redraw();
+
+                        continue;
+
+                    }
+
+                    // To the end of it, so that what follows starts below a
+                    // line which reads the way it was typed.
+                    EraseLine();
+
+                    var line = editor.Take(remember);
+
+                    _writer.WriteLine(_prompt() + line);
+                    _writer.Flush();
+
+                    return result == LineEditorResult.EndOfInput
+                               ? null
+                               : line;
+
+                }
+
+            }
+
+        }
+
+        #endregion
+
         #region (private) Helpers
+
+        /// <summary>
+        /// The line as it is to stand there: the prompt, and what has been
+        /// typed behind it.
+        /// </summary>
+        private String InputLine()
+            => _editor is null
+                   ? _prompt()
+                   : _editor.Render(_prompt(), _width());
+
+        /// <summary>
+        /// Draws the line anew after a key.
+        /// </summary>
+        /// <remarks>
+        /// In one write, because the console's writer hands every one of them
+        /// to the terminal at once: in pieces the line would be seen empty for
+        /// a moment on every key, and a pasted text would crawl.
+        /// </remarks>
+        private void Redraw()
+        {
+            _writer.Write(Erasure(_width()) + InputLine());
+            _writer.Flush();
+        }
+
+        private static String Erasure(Int32 width)
+            => width <= 0
+                   ? ""
+                   : "\r" + new String(' ', width - 1) + "\r";
 
         private void EraseLine()
         {
@@ -222,9 +335,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ConsoleUI
             if (width <= 0)
                 return;
 
-            _writer.Write('\r');
-            _writer.Write(new String(' ', width - 1));
-            _writer.Write('\r');
+            _writer.Write(Erasure(width));
 
         }
 

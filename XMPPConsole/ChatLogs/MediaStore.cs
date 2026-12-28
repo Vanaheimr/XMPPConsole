@@ -73,6 +73,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
         private readonly String      root;
         private readonly HttpClient  httpClient;
+        private readonly TimeSpan    timeout;
 
         #endregion
 
@@ -82,16 +83,34 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
         /// Creates a store below the chat log directory.
         /// </summary>
         public MediaStore(String Root)
-        {
-
-            root = Path.GetFullPath(Root);
 
             // Redirects by hand: AllowAutoRedirect would follow a 302 into the
             // private network the first address was refused for.
-            httpClient = new HttpClient(new HttpClientHandler {
-                             AllowAutoRedirect = false
-                         }) {
-                             Timeout = Timeout
+            : this(Root,
+                   new HttpClientHandler {
+                       AllowAutoRedirect = false
+                   },
+                   Timeout)
+
+        { }
+
+        /// <summary>
+        /// The same with another way to the network and another patience - for
+        /// a test, which has neither a public host nor five minutes.
+        /// </summary>
+        internal MediaStore(String              Root,
+                            HttpMessageHandler  Handler,
+                            TimeSpan            Timeout)
+        {
+
+            root     = Path.GetFullPath(Root);
+            timeout  = Timeout;
+
+            // Without a timeout of its own: that one ends when the headers are
+            // there, and a host sending one byte a second would then hold a
+            // download open for as long as it liked. FetchAsync has the clock.
+            httpClient = new HttpClient(Handler) {
+                             Timeout = System.Threading.Timeout.InfiniteTimeSpan
                          };
 
         }
@@ -136,10 +155,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
             }
 
+            using var clock = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            clock.CancelAfter(timeout);
+
             try
             {
 
-                var payload = await DownloadAsync(address, CancellationToken);
+                var payload = await DownloadAsync(address, clock.Token);
 
                 if (payload.Problem is not null)
                     return $"not fetched: {payload.Problem}";
@@ -174,9 +196,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
                        (isEncrypted ? ", decrypted)" : ")");
 
             }
-            catch (OperationCanceledException)
+            catch (Exception) when (CancellationToken.IsCancellationRequested)
             {
                 return "not fetched: cancelled";
+            }
+            catch (Exception) when (clock.IsCancellationRequested)
+            {
+                return $"not fetched: not finished within {timeout.TotalSeconds:0} seconds";
             }
             catch (Exception e)
             {

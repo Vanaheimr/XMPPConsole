@@ -205,6 +205,39 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region ABareWrite_WaitsForTheScope()
+
+        /// <summary>
+        /// A <c>Console.WriteLine</c> that knows nothing of any scope waits for
+        /// it nonetheless.
+        /// </summary>
+        /// <remarks>
+        /// The answers to typed commands are written that way, several hundred
+        /// of them. One went between the time and the name of a message that
+        /// arrived at the same moment - seen on Linux, in a room.
+        /// </remarks>
+        [Test]
+        public void ABareWrite_WaitsForTheScope()
+        {
+
+            var   output  = new ConsoleOutput(() => Prompt, Console.Out, () => 0);
+            Task  bare;
+
+            using (output.Begin())
+            {
+
+                bare = Task.Run(() => Console.WriteLine("the answer to a command"));
+
+                Assert.That(bare.Wait(300), Is.False, "It was written into the middle of the output.");
+
+            }
+
+            Assert.That(bare.Wait(5000), Is.True);
+
+        }
+
+        #endregion
+
         #region TheLogger_GoesThroughTheSameDoor()
 
         /// <summary>

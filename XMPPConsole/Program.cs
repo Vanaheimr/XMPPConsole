@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.Logging;
@@ -50,6 +51,24 @@ class Program
     /// the same lock and leave the input line whole.
     /// </summary>
     private static ConsoleOutput? _output;
+
+    /// <summary>
+    /// The line being typed - or null where nobody is typing, because the
+    /// input or the output is redirected.
+    /// </summary>
+    private static LineEditor? _editor;
+
+    /// <summary>
+    /// A question that is waiting for its answer. As long as it does, it stands
+    /// where the prompt otherwise would.
+    /// </summary>
+    private static volatile string? _question;
+
+    /// <summary>
+    /// What this program tells whoever started it: 0 when it ran and was ended,
+    /// 1 when it never got as far as a session.
+    /// </summary>
+    private static int _exitCode;
 
     private static bool _showRawXml;
     private static volatile bool _running = true;
@@ -120,8 +139,11 @@ class Program
     /// <b>Encrypted</b> says how it went out, and so how it is taken back: a
     /// plain retraction names the line beside the encryption, and tells
     /// everybody watching that its author wanted it gone.
+    ///
+    /// Concurrent, because the entries come from two sides: from the input for
+    /// what was sent, and from the receiving thread for what a room handed back.
     /// </remarks>
-    private static readonly Dictionary<String, (String Id, MessageType Type, Boolean Encrypted)> _lastOwn = [];
+    private static readonly ConcurrentDictionary<String, (String Id, MessageType Type, Boolean Encrypted)> _lastOwn = [];
     private static readonly Lock _voiceLock = new ();
 
     /// <summary>
@@ -136,7 +158,7 @@ class Program
 
     #endregion
 
-    static async Task Main(string[] args)
+    static async Task<int> Main(string[] args)
     {
 
         Console.OutputEncoding = System.Text.Encoding.UTF8;
@@ -146,7 +168,7 @@ class Program
 
         var options = ParseArguments(args);
         if (options is null)
-            return;
+            return _exitCode;
 
         var (jid, password, wsUri1, verbose, chatLogs, storeChatMedia, _, sasl, trustAnnouncement) = options.Value;
         URL? wsUri = wsUri1.IsNotNullOrEmpty() ? URL.Parse(wsUri1) : null;
@@ -154,14 +176,21 @@ class Program
         if (string.IsNullOrEmpty(jid) || string.IsNullOrEmpty(password))
         {
             Console.WriteLine("Error: JID and password required");
-            return;
+            return 1;
         }
 
         // Everything that goes to the console goes through the same door - the
         // log as well. An AddSimpleConsole would write into the middle of the
         // half-typed input line and leave the user without a prompt (see
         // ConsoleOutput).
-        _output = new ConsoleOutput(BuildPrompt);
+        //
+        // The line being typed belongs to this program where there is somebody
+        // typing it, because only then can it be drawn back after an output.
+        // Behind a pipe there is no line to keep, and no key to be read either.
+        if (!Console.IsInputRedirected && !Console.IsOutputRedirected)
+            _editor = new LineEditor();
+
+        _output = new ConsoleOutput(BuildPrompt, editor: _editor);
 
         // The chat log is set up before the connection, so that the first
         // presence arriving during login already has somewhere to go.
@@ -238,6 +267,7 @@ class Program
         catch (SaslDowngradeException ex)
         {
 
+            _exitCode = 1;
             Console.WriteLine($"\n[!] Error: {ex.Message}");
 
             // The refusal without this line is a dead end: it names the demand
@@ -286,6 +316,7 @@ class Program
         }
         catch (Exception ex)
         {
+            _exitCode = 1;
             Console.WriteLine($"\n[!] Error: {ex.Message}");
             if (ex.InnerException != null)
                 Console.WriteLine($"    Inner: {ex.InnerException.Message}");
@@ -295,6 +326,8 @@ class Program
             if (_client != null)
                 await _client.DisposeAsync();
         }
+
+        return _exitCode;
 
     }
 
@@ -326,7 +359,7 @@ class Program
         client.OnOccupantJoined            += (timestamp, sender, room, occupant, why, ct) => { RoomNote(room, $"{occupant.Nick} is here"); return Task.CompletedTask; };
         client.OnOccupantLeft              += (timestamp, sender, room, occupant, why, ct) => { RoomNote(room, $"{occupant.Nick} has gone"); return Task.CompletedTask; };
         client.OnOccupantRenamed           += (timestamp, sender, room, oldNick, newNick, isSelf, ct) => { RoomNote(room, $"{oldNick} is now {newNick}"); return Task.CompletedTask; };
-        client.OnRoomSubject               += (timestamp, sender, room, subject, by, ct) => { RoomNote(room, subject.Length == 0 ? "the subject was removed" : $"subject: {subject}"); return Task.CompletedTask; };
+        client.OnRoomSubject               += (timestamp, sender, room, subject, by, ct) => { RoomNote(room, subject.Length == 0 ? "the subject was removed" : $"subject: {DisplayText.Line(subject)}"); return Task.CompletedTask; };
         client.OnRoomLeft                  += (timestamp, sender, room, why,      ct) => { HandleRoomLeft(room, why); return Task.CompletedTask; };
 
         // XEP-0045, section 7.8: the only thing a room says about a room one is
@@ -392,7 +425,7 @@ class Program
         // the contact was added, asked to be, or went away.
         client.OnRosterItemAdded += (timestamp, sender, item, ct) =>
         {
-            WriteSystemMessage($"Contact added: {item.DisplayName}");
+            WriteSystemMessage($"Contact added: {DisplayText.Line(item.DisplayName)}");
             _chatLog?.System(DateTime.Now, $"contact added: {item.DisplayName}", JID.BareTextOf(item.Jid.ToString()));
 
             return Task.CompletedTask;
@@ -410,7 +443,7 @@ class Program
 
         client.OnSubscriptionRequest += (timestamp, sender, from, status, ct) =>
         {
-            WriteSystemMessage($"📩 Contact request from {from}: {status}");
+            WriteSystemMessage($"📩 Contact request from {from}: {DisplayText.Line(status)}");
             WriteSystemMessage($"   Use /accept {from} or /deny {from}");
             _chatLog?.System(DateTime.Now, $"contact request: {status}", JID.BareTextOf(from.ToString()));
 
@@ -450,6 +483,19 @@ class Program
         LogMediaLinks(PeerJID, Body);
 
     }
+
+
+    /// <summary>
+    /// Writes down something said from here.
+    /// </summary>
+    /// <remarks>
+    /// <b>Every command that says something calls this.</b> Only a typed line
+    /// and <c>/msg</c> used to, so the log held the question and not the answer
+    /// given with <c>/re</c> - and everything encrypted looked like a monologue
+    /// of the far side.
+    /// </remarks>
+    private static void LogOwn(JID Peer, String Body, String? Note = null)
+        => LogMessage(Peer.Bare.ToString(), DateTime.Now, ChatLogKind.Outgoing, "me", Body, Note);
 
 
     /// <summary>
@@ -640,6 +686,7 @@ class Program
         {
             Console.WriteLine("Error: --storeChatMedia needs --chatlogs <directory>; " +
                               "the files are stored beside the conversation they belong to.");
+            _exitCode = 1;
             return null;
         }
 
@@ -670,6 +717,7 @@ class Program
         if (EndpointPolicy.Refuse(wsUri, insecure) is string objection)
         {
             Console.WriteLine($"Error: {objection}");
+            _exitCode = 1;
             return null;
         }
 
@@ -686,6 +734,11 @@ class Program
 
     private static string ReadPassword()
     {
+
+        // Without a keyboard there are no keys to read and nothing to hide:
+        // whoever pipes a password in has it in their hand already.
+        if (Console.IsInputRedirected)
+            return Console.ReadLine() ?? "";
 
         var password = new System.Text.StringBuilder();
 
@@ -721,124 +774,195 @@ class Program
 
         while (_running && !ct.IsCancellationRequested)
         {
-            Console.Write(BuildPrompt());
 
             string? input;
             try
             {
-                input = await Task.Run(Console.ReadLine, ct);
-                input = input?.Trim();
+                // WaitAsync, because a console read cannot be cancelled: Ctrl+C
+                // leaves it standing where it is and ends the program around it.
+                input = await Task.Run(() => ReadInputLine(), ct).WaitAsync(ct);
             }
             catch (OperationCanceledException)
             {
                 break;
             }
 
-            if (string.IsNullOrEmpty(input))
+            // The end of the input and not an empty line. Taken for one it made
+            // this a loop without an end, writing prompts as fast as it could.
+            if (input is null)
+                break;
+
+            input = input.Trim();
+
+            if (input.Length == 0)
                 continue;
 
-            if (input.StartsWith('/'))
+            // One line that fails costs that line and not the session. Until
+            // now everything but a mistyped address went up to Main's last
+            // catch, which disposes the client - so a word typed while the
+            // connection was being rebuilt ended the program that was busy
+            // rebuilding it.
+            try
             {
 
-                // RFC 7622 where a person types: an address that is not one is
-                // a mistake to point out, not a reason to end the session.
-                // Until now it went up to Main's last catch, which disposes the
-                // client - one typo in /msg, and the connection was gone.
-                try
-                {
+                if (input.StartsWith('/'))
                     await ProcessCommandAsync(input, ct);
-                }
-                catch (JidFormatException e)
-                {
-                    Console.WriteLine(String.IsNullOrEmpty(e.Jid)
-                                          ? $"[!] Not an address: {e.Message}"
-                                          : $"[!] '{e.Jid}' is not an address: {e.Message}");
-                }
+                else
+                    await ProcessTypedLineAsync(input);
 
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+
+            // RFC 7622 where a person types: an address that is not one is a
+            // mistake to point out.
+            catch (JidFormatException e)
+            {
+                Console.WriteLine(String.IsNullOrEmpty(e.Jid)
+                                      ? $"[!] Not an address: {e.Message}"
+                                      : $"[!] '{e.Jid}' is not an address: {e.Message}");
+            }
+
+            catch (Exception e)
+            {
+                Console.ResetColor();
+                Console.WriteLine(_client is { IsConnected: false }
+                                      ? $"[!] Not done, there is no connection right now ({e.Message}). " +
+                                         "/who shows the state, /reconnect connects again."
+                                      : $"[!] Not done: {e.Message} ({e.GetType().Name})");
+            }
+
+        }
+
+    }
+
+    /// <summary>
+    /// The next line - or null when there will be none.
+    /// </summary>
+    /// <param name="Remember">Whether the arrow keys bring it back.</param>
+    private static string? ReadInputLine(bool Remember = true)
+    {
+
+        if (_editor is not null)
+            return _output!.ReadLine(() => Console.ReadKey(intercept: true),
+                                      Remember,
+                                      () => Console.KeyAvailable);
+
+        Console.Write(BuildPrompt());
+
+        return Console.ReadLine();
+
+    }
+
+    /// <summary>
+    /// Asks something that has to be answered before anything happens. Only a
+    /// yes is a yes; the end of the input is a no.
+    /// </summary>
+    private static bool Confirm(string question)
+    {
+
+        _question = question;
+
+        try
+        {
+            return ReadInputLine(Remember: false)?.Trim().ToLowerInvariant() is "y" or "yes";
+        }
+        finally
+        {
+            _question = null;
+        }
+
+    }
+
+    /// <summary>
+    /// A line without a leading slash: said to whoever the conversation is
+    /// with.
+    /// </summary>
+    private static async Task ProcessTypedLineAsync(string input)
+    {
+
+        // XEP-0045: when the current partner is a room, an ordinary
+        // line belongs in it - as groupchat, which is what makes the
+        // service hand it to everybody rather than to one occupant.
+        var room = _client!.CurrentChatPartner is JID partner
+                       ? _client.Room(partner)
+                       : null;
+
+        // XEP-0384 in a room: encrypted when the room can carry it, in
+        // the clear when it cannot - and the line says which of the two
+        // it was, exactly as a one-to-one line does. A room can carry it
+        // only when it names its occupants; see /roomencrypt.
+        String? messageId;
+        String? inTheClear = null;
+
+        if (room is not null)
+        {
+
+            var why = _client.OmemoEnabled
+                          ? _client.CannotEncryptInRoom(room.Address)
+                          : "this client has no OMEMO";
+
+            if (why is null)
+            {
+
+                var sent = await _client.SendEncryptedRoomMessageAsync(room.Address, input);
+
+                messageId   = sent.MessageId;
+                inTheClear  = sent.Refusal;
+
+                // A refusal between the question and the send - somebody
+                // walked in whose address has not arrived. Not sent in
+                // the clear behind the writer's back.
+                if (sent.Refusal is not null)
+                    Console.WriteLine($"  Not sent: {sent.Refusal}");
+
+            }
+
             else
             {
-                // XEP-0045: when the current partner is a room, an ordinary
-                // line belongs in it - as groupchat, which is what makes the
-                // service hand it to everybody rather than to one occupant.
-                var room = _client!.CurrentChatPartner is JID partner
-                               ? _client.Room(partner)
-                               : null;
-
-                // XEP-0384 in a room: encrypted when the room can carry it, in
-                // the clear when it cannot - and the line says which of the two
-                // it was, exactly as a one-to-one line does. A room can carry it
-                // only when it names its occupants; see /roomencrypt.
-                String? messageId;
-                String? inTheClear = null;
-
-                if (room is not null)
-                {
-
-                    var why = _client.OmemoEnabled
-                                  ? _client.CannotEncryptInRoom(room.Address)
-                                  : "this client has no OMEMO";
-
-                    if (why is null)
-                    {
-
-                        var sent = await _client.SendEncryptedRoomMessageAsync(room.Address, input);
-
-                        messageId   = sent.MessageId;
-                        inTheClear  = sent.Refusal;
-
-                        // A refusal between the question and the send - somebody
-                        // walked in whose address has not arrived. Not sent in
-                        // the clear behind the writer's back.
-                        if (sent.Refusal is not null)
-                            Console.WriteLine($"  Not sent: {sent.Refusal}");
-
-                    }
-
-                    else
-                    {
-                        messageId   = await _client.SendRoomMessageAsync(room.Address, input);
-                        inTheClear  = why;
-                    }
-
-                }
-
-                else
-                {
-
-                    messageId = await _client.SendMessageAsync(input);
-
-                    // XEP-0424: one to one the sent id is the name it can be
-                    // taken back under. Not noted until now, so /unsay found
-                    // only what /msg had said - or nothing. Not for a private
-                    // word to room/nick, whose bare address is the room.
-                    if (messageId is not null &&
-                        _client.CurrentChatPartner is JID to &&
-                        _client.Room(to.Bare) is null)
-                    {
-                        _lastOwn[to.Bare.ToString()] = (messageId, MessageType.Chat, false);
-                    }
-
-                }
-
-                if (messageId == null)
-                {
-                    if (inTheClear is null)
-                        Console.WriteLine("No recipient set. Use /msg <jid> <message> or /to <jid>");
-                }
-                else
-                {
-                    Console.WriteLine($"  → Sent to {GetShortJid(_client.CurrentChatPartner!.Value)}" +
-                                      (room is null      ? ""
-                                     : inTheClear is null ? "  🔒"
-                                     :                      $"  (in the clear: {inTheClear})"));
-                    LogMessage(_client.CurrentChatPartner!.Value.Bare.ToString(),
-                               DateTime.Now,
-                               ChatLogKind.Outgoing,
-                               "me",
-                               input);
-                }
+                messageId   = await _client.SendRoomMessageAsync(room.Address, input);
+                inTheClear  = why;
             }
+
+        }
+
+        else
+        {
+
+            messageId = await _client.SendMessageAsync(input);
+
+            // XEP-0424: one to one the sent id is the name it can be
+            // taken back under. Not noted until now, so /unsay found
+            // only what /msg had said - or nothing. Not for a private
+            // word to room/nick, whose bare address is the room.
+            if (messageId is not null &&
+                _client.CurrentChatPartner is JID to &&
+                _client.Room(to.Bare) is null)
+            {
+                _lastOwn[to.Bare.ToString()] = (messageId, MessageType.Chat, false);
+            }
+
+        }
+
+        if (messageId == null)
+        {
+            if (inTheClear is null)
+                Console.WriteLine("No recipient set. Use /msg <jid> <message> or /to <jid>");
+        }
+        else
+        {
+            Console.WriteLine($"  → Sent to {GetShortJid(_client.CurrentChatPartner!.Value)}" +
+                              (room is null      ? ""
+                             : inTheClear is null ? "  🔒"
+                             :                      $"  (in the clear: {inTheClear})"));
+            LogMessage(_client.CurrentChatPartner!.Value.Bare.ToString(),
+                       DateTime.Now,
+                       ChatLogKind.Outgoing,
+                       "me",
+                       input,
+                       inTheClear is null && room is not null ? "encrypted" : null);
         }
 
     }
@@ -934,6 +1058,9 @@ class Program
 
                     foreach (var u in correction.Skipped)
                         Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
+
+                    LogOwn(client.CurrentChatPartner!.Value, args,
+                           correction.Encrypted ? "correction, encrypted" : "correction");
 
                 }
                 break;
@@ -1066,14 +1193,14 @@ class Program
                 break;
 
             case "/accept":
-                var accepted = await client.AcceptSubscriptionAsync(JID.Parse(args));
+                var accepted = await client.AcceptSubscriptionAsync(OptionalJID(args));
                 Console.WriteLine(accepted == null
                                       ? "No pending contact requests."
                                       : $"Contact request accepted: {accepted}");
                 break;
 
             case "/deny":
-                var denied = await client.DenySubscriptionAsync(JID.Parse(args));
+                var denied = await client.DenySubscriptionAsync(OptionalJID(args));
                 Console.WriteLine(denied == null
                                       ? "No pending contact requests."
                                       : $"Contact request denied: {denied}");
@@ -1195,6 +1322,15 @@ class Program
         }
 
     }
+
+    /// <summary>
+    /// The address that was typed, or null when none was - for commands that
+    /// know what is meant without one.
+    /// </summary>
+    private static JID? OptionalJID(String args)
+        => args.Trim().Length == 0
+               ? null
+               : JID.Parse(args.Trim());
 
     /// <summary>
     /// XEP-0461: answers the last message that came from the current
@@ -1344,6 +1480,11 @@ class Program
         Console.WriteLine($"  ↩ {Shorten(answered.Text)}");
         Console.ResetColor();
 
+        LogOwn(answered.From, args,
+               $"answers {replyToId}" +
+               (answered.IsRoomPrivate ? $", privately to {answered.From.Resourcepart}" : "") +
+               (sealedUp               ? ", encrypted" : ""));
+
         Console.WriteLine($"  Answered to {GetShortJid(client.CurrentChatPartner.Value)}" +
                           (sealedUp               ? "  🔒"
                          : inTheClear is not null ? $"  (in the clear: {inTheClear})"
@@ -1377,7 +1518,7 @@ class Program
     private static String Shorten(String text)
     {
 
-        var line = text.Replace("\r", "").Replace('\n', ' ').Trim();
+        var line = DisplayText.Line(text.Trim());
 
         return line.Length <= 60
                    ? line
@@ -1456,8 +1597,6 @@ class Program
             return;
         }
 
-        using var scope = Output();
-
         Console.WriteLine($"Sending {file.Name} ({file.Length} bytes){(encrypted ? ", encrypted" : "")}…");
 
         await using var content = file.OpenRead();
@@ -1485,6 +1624,11 @@ class Program
             return;
 
         }
+
+        // The name and not the address: that one carries the key when the file
+        // went encrypted.
+        _chatLog?.Media(partner.Bare.ToString(), DateTime.Now,
+                        $"sent: {file.Name}  ({file.Length} bytes{(encrypted ? ", encrypted" : "")})");
 
         Console.WriteLine(encrypted
                               ? $"Sent. The service is holding bytes it cannot read; whoever can read " +
@@ -1534,8 +1678,6 @@ class Program
             Console.WriteLine("       /avatar <jid>          fetch somebody's and say where it went");
             return;
         }
-
-        using var scope = Output();
 
         // Taking it down. An empty <metadata/> and not silence: a node left
         // alone goes on announcing the old picture to everybody who subscribes
@@ -1722,7 +1864,7 @@ class Program
                           ? nick
                           : GetShortJid(entry.Message.From.Bare);
 
-            Console.WriteLine($"[{entry.Timestamp.ToLocalTime():dd.MM. HH:mm}] {who}: {entry.Message.Text}");
+            Console.WriteLine($"[{entry.Timestamp.ToLocalTime():dd.MM. HH:mm}] {DisplayText.Line(who)}: {DisplayText.Message(entry.Message.Text)}");
 
         }
 
@@ -1976,7 +2118,12 @@ class Program
 
         }
 
-        _lastOwn.Remove(where.Bare.ToString());
+        // This entry and no other: a line said while the request was under way
+        // has taken its place already, and that one was not taken back.
+        _lastOwn.TryRemove(new (where.Bare.ToString(), last));
+
+        _chatLog?.Message(where.Bare.ToString(), DateTime.Now, ChatLogKind.Outgoing, "me",
+                          $"took back {last.Id}", last.Encrypted ? "retraction, encrypted" : "retraction");
 
         Console.ForegroundColor = ConsoleColor.DarkYellow;
         Console.WriteLine($"  \u21B6 Taken back ({last.Id})" + (last.Encrypted ? "  \uD83D\uDD12" : ""));
@@ -2024,6 +2171,8 @@ class Program
         Console.ForegroundColor = ConsoleColor.Magenta;
         Console.WriteLine($"  (privately) to {parts[0]}: {parts[1]}");
         Console.ResetColor();
+
+        LogOwn(room.Address, parts[1], $"privately to {parts[0]}");
 
     }
 
@@ -2200,9 +2349,7 @@ class Program
         else
             Console.WriteLine( "  Nobody will be told where to go instead - name an address to say.");
 
-        Console.Write        ( "  Go ahead? [y/N] ");
-
-        if (Console.ReadLine()?.Trim().ToLowerInvariant() is not ("y" or "yes"))
+        if (!Confirm("  Go ahead? [y/N] "))
         {
             Console.WriteLine("  Left standing.");
             return;
@@ -2291,7 +2438,7 @@ class Program
         using var scope = Output();
 
         WriteWarning($"{GetShortJid(Destroyed.Room)} has been taken down" +
-                     (Destroyed.Reason is not null ? $": {Destroyed.Reason}" : "."));
+                     (Destroyed.Reason is not null ? $": {DisplayText.Line(Destroyed.Reason)}" : "."));
 
         if (Destroyed.Alternate is JID goingTo)
         {
@@ -2326,9 +2473,8 @@ class Program
 
         Console.WriteLine($"  This makes {GetShortJid(room.Address)} non-anonymous: everybody in it");
         Console.WriteLine( "  will be able to see who everybody else really is, from now on.");
-        Console.Write    ( "  Go ahead? [y/N] ");
 
-        if (Console.ReadLine()?.Trim().ToLowerInvariant() is not ("y" or "yes"))
+        if (!Confirm("  Go ahead? [y/N] "))
         {
             Console.WriteLine("  Left as it was.");
             return;
@@ -2816,11 +2962,15 @@ class Program
             case "on" when parts.Length == 1:
             {
 
-                // The store lies next to the application and carries the JID in
-                // its name: two accounts on the same machine are two devices
-                // and must not share a fingerprint.
-                var file = Path.Combine(AppContext.BaseDirectory,
-                                        $"omemo-{client.BareJid.ToString().Replace('@', '_')}.json");
+                // Not beside the program any more, where every build
+                // configuration was a device of its own - see OmemoStorePath.
+                var file = OmemoStorePath.Prepare(client.BareJid.ToString(),
+                                                  OmemoStorePath.DataDirectory(),
+                                                  AppContext.BaseDirectory,
+                                                  out var movedFrom);
+
+                if (movedFrom is not null)
+                    Console.WriteLine($"[*] The store was moved here from {movedFrom}");
 
                 if (await client.EnableOmemoAsync(new OmemoFileStore(file)))
                 {
@@ -2854,7 +3004,10 @@ class Program
                 // that would put nothing in the place of the last line that
                 // did go out - the one /unsay is then asked about.
                 if (sent.MessageId is not null)
+                {
                     _lastOwn[JID.Parse(parts[1]).Bare.ToString()] = (sent.MessageId, MessageType.Chat, true);
+                    LogOwn(JID.Parse(parts[1]), parts[2], "encrypted");
+                }
 
                 // Readable is kept apart from an empty Skipped on purpose. One
                 // device of four missing is a message that arrived; none of
@@ -3581,7 +3734,7 @@ class Program
         Console.WriteLine($"║ Groups:       {(item.Groups.Count > 0 ? string.Join(", ", item.Groups) : "(none)")}");
         Console.WriteLine($"║ Status:       {item.Presence}");
         if (!string.IsNullOrEmpty(item.PresenceStatus))
-            Console.WriteLine($"║ Status text:  {item.PresenceStatus}");
+            Console.WriteLine($"║ Status text:  {DisplayText.Line(item.PresenceStatus)}");
         if (item.LastSeen != default)
             Console.WriteLine($"║ Last seen:    {item.LastSeen:yyyy-MM-dd HH:mm:ss}");
         Console.WriteLine("╚" + new string('═', 25));
@@ -3663,6 +3816,31 @@ class Program
             _lastOwn[message.From.Bare.ToString()] = (name, MessageType.GroupChat, false);
         }
 
+        // Before it is drawn, all of this: whoever sees a message may answer it
+        // at once, and /re then has to know it already. A retraction is neither
+        // text of anybody's nor something to answer.
+        if (!message.IsRetraction)
+        {
+
+            // The timestamp of the message and not the one of this moment: a
+            // message handed in late belongs in the log where it was said, which is
+            // the whole point of XEP-0203.
+            LogMessage(message.FromBareJid.ToString(),
+                       message.Timestamp,
+                       ChatLogKind.Incoming,
+                       WhoSaid(message),
+                       message.Text,
+                       NoteFor(message));
+
+            // XEP-0461: what /re will answer. Apart from the log, because a
+            // message that could not be answered - a room message without a name
+            // of the room's - still belongs in that.
+            if (message.ReplyableId is not null)
+                lock (_lastFrom)
+                    _lastFrom[message.FromBareJid.ToString()] = message;
+
+        }
+
         using var scope = Output();
 
         // XEP-0424: somebody took something back. Written out as what it is
@@ -3674,8 +3852,8 @@ class Program
 
             Console.ForegroundColor = ConsoleColor.DarkYellow;
             Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] " +
-                              $"{GetShortJid(JID.Parse(message.From.ToString()))} took back what " +
-                              $"they said (\u21B6 {message.RetractsId})");
+                              $"{WhoSaid(message)} took back what " +
+                              $"they said (\u21B6 {DisplayText.Line(message.RetractsId)})");
             Console.ResetColor();
 
             Console.ForegroundColor = ConsoleColor.DarkGray;
@@ -3707,7 +3885,7 @@ class Program
         }
 
         Console.ForegroundColor = ConsoleColor.Green;
-        Console.Write($"{GetShortJid(JID.Parse(message.From.ToString()))}");
+        Console.Write(WhoSaid(message));
 
         // XEP-0308: a console cannot take back what has been written - the
         // correction therefore appears as a line of its own and says that it is
@@ -3742,7 +3920,7 @@ class Program
             Console.ForegroundColor = ConsoleColor.DarkGray;
 
             foreach (var line in quoted.TrimEnd('\n').Split('\n'))
-                Console.WriteLine($"           {line}");
+                Console.WriteLine($"           {DisplayText.Line(line)}");
 
             Console.ResetColor();
             Console.Write("           ");
@@ -3770,7 +3948,7 @@ class Program
         }
 
         else
-            Console.Write(message.Text);
+            Console.Write(DisplayText.Message(message.Text));
 
         if (message.IsDelayed)
         {
@@ -3780,23 +3958,6 @@ class Program
         }
 
         Console.WriteLine();
-
-        // The timestamp of the message and not the one of this moment: a
-        // message handed in late belongs in the log where it was said, which is
-        // the whole point of XEP-0203.
-        LogMessage(message.FromBareJid.ToString(),
-                   message.Timestamp,
-                   ChatLogKind.Incoming,
-                   GetShortJid(JID.Parse(message.From.ToString())),
-                   message.Text,
-                   NoteFor(message));
-
-        // XEP-0461: what /re will answer. After the log, because a message that
-        // could not be answered - a room message without a name of the room's -
-        // still belongs in it.
-        if (message.ReplyableId is not null)
-            lock (_lastFrom)
-                _lastFrom[message.FromBareJid.ToString()] = message;
 
     }
 
@@ -3849,7 +4010,7 @@ class Program
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {NameOf(Invitation)} asks you into " +
                           GetShortJid(Invitation.Room) +
-                          (Invitation.Reason is not null ? $": {Invitation.Reason}" : ""));
+                          (Invitation.Reason is not null ? $": {DisplayText.Line(Invitation.Reason)}" : ""));
         Console.ResetColor();
 
         Console.ForegroundColor = ConsoleColor.DarkGray;
@@ -3879,7 +4040,7 @@ class Program
         Console.ForegroundColor = ConsoleColor.DarkGray;
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {GetShortJid(Declined.From.Bare)} is not coming to " +
                           GetShortJid(Declined.Room) +
-                          (Declined.Reason is not null ? $": {Declined.Reason}" : ""));
+                          (Declined.Reason is not null ? $": {DisplayText.Line(Declined.Reason)}" : ""));
         Console.ResetColor();
 
     }
@@ -3944,7 +4105,7 @@ class Program
 
         Console.ForegroundColor = what == "left" ? ConsoleColor.DarkGray : ConsoleColor.DarkYellow;
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {what} {GetShortJid(room.Address)}" +
-                          (why?.Reason is not null ? $" - {why.Reason}" : "") +
+                          (why?.Reason is not null ? $" - {DisplayText.Line(why.Reason)}" : "") +
                           (why?.Actor  is not null ? $" (by {why.Actor})" : ""));
         Console.ResetColor();
 
@@ -3956,13 +4117,21 @@ class Program
     private static string? NoteFor(XMPPMessage Message)
     {
 
-        var notes = new List<string>(2);
+        var notes = new List<string>(4);
 
         if (Message.IsCorrection)
             notes.Add($"corrects {Message.ReplacesId}");
 
         if (Message.RepliesTo is not null)
             notes.Add($"answers {Message.RepliesTo.Id}");
+
+        // Said to us alone, in the file of a room everybody else in it could
+        // have written to.
+        if (Message.IsRoomPrivate)
+            notes.Add("privately");
+
+        if (Message.Decrypted)
+            notes.Add("encrypted");
 
         if (Message.IsDelayed)
             notes.Add(Message.DelayedBy is null
@@ -4055,6 +4224,19 @@ class Program
     private static void HandleCarbon(CarbonMessage carbon)
     {
 
+        // A carbon is the same conversation seen from another device, so it
+        // belongs in the same file - under the far end, whichever direction it
+        // went. What was written, as for any other message, and what it
+        // answers beside it.
+        LogMessage((carbon.IsSent ? carbon.OriginalTo : carbon.OriginalFrom).Bare.ToString(),
+                   carbon.ReceivedAt,
+                   carbon.IsSent ? ChatLogKind.Outgoing : ChatLogKind.Incoming,
+                   carbon.IsSent ? "me" : GetShortJid(JID.Parse(carbon.OriginalFrom.ToString())),
+                   carbon.Text,
+                   carbon.RepliesTo is null
+                       ? "carbon"
+                       : $"carbon, answers {carbon.RepliesTo.Id}");
+
         var timestamp = DateTime.Now.ToString("HH:mm:ss");
 
         using var scope = Output();
@@ -4101,27 +4283,14 @@ class Program
             Console.ForegroundColor = ConsoleColor.DarkGray;
 
             foreach (var line in quoted.TrimEnd('\n').Split('\n'))
-                Console.WriteLine($"           {line}");
+                Console.WriteLine($"           {DisplayText.Line(line)}");
 
             Console.ResetColor();
             Console.Write("           ");
 
         }
 
-        Console.WriteLine(carbon.Text ?? "(no content)");
-
-        // A carbon is the same conversation seen from another device, so it
-        // belongs in the same file - under the far end, whichever direction it
-        // went. What was written, as for any other message, and what it
-        // answers beside it.
-        LogMessage((carbon.IsSent ? carbon.OriginalTo : carbon.OriginalFrom).Bare.ToString(),
-                   carbon.ReceivedAt,
-                   carbon.IsSent ? ChatLogKind.Outgoing : ChatLogKind.Incoming,
-                   carbon.IsSent ? "me" : GetShortJid(JID.Parse(carbon.OriginalFrom.ToString())),
-                   carbon.Text,
-                   carbon.RepliesTo is null
-                       ? "carbon"
-                       : $"carbon, answers {carbon.RepliesTo.Id}");
+        Console.WriteLine(carbon.Text is null ? "(no content)" : DisplayText.Message(carbon.Text));
 
     }
 
@@ -4149,7 +4318,7 @@ class Program
             case PubSubEventType.Items:
                 Console.WriteLine($"📢 PubSub [{evt.NodeId}]: {evt.Items.Count} item(s)");
                 foreach (var item in evt.Items)
-                    Console.WriteLine($"   - {item.Id}: {item.Payload[..Math.Min(50, item.Payload.Length)]}...");
+                    Console.WriteLine($"   - {DisplayText.Line(item.Id)}: {DisplayText.Line(item.Payload[..Math.Min(50, item.Payload.Length)])}...");
                 break;
 
             case PubSubEventType.Retract:
@@ -4298,20 +4467,15 @@ class Program
     /// Before connecting there is no shared output yet; then there is no input
     /// line to save either, and the scope does nothing.
     /// </remarks>
-    private static IDisposable Output()
-        => _output?.Begin() ?? Nothing.Instance;
-
-    /// <summary>
-    /// An output scope that does nothing.
-    /// </summary>
-    private sealed class Nothing : IDisposable
-    {
-        internal static readonly Nothing Instance = new();
-        public void Dispose() { }
-    }
+    private static ConsoleOutput.Scope Output()
+        => _output is ConsoleOutput output
+               ? output.Begin()
+               : default;
 
     private static string BuildPrompt()
-        => _client?.CurrentChatPartner != null
+        => _question is string question
+               ? question
+         : _client?.CurrentChatPartner != null
                ? $"[{GetShortJid(_client.CurrentChatPartner!.Value)}] > "
                : "> ";
 
@@ -4339,9 +4503,27 @@ class Program
     /// <remarks>
     /// This used to cut the string at the first slash by hand. The address
     /// knows where its own resourcepart ends, so it says so.
+    ///
+    /// <b>Not in a room.</b> There the resourcepart is no device but the person,
+    /// and the bare address is the room they are all in.
     /// </remarks>
     private static string GetShortJid(JID jid)
-        => jid.Bare.ToString();
+        => jid.Resourcepart is not null && _client?.Room(jid.Bare) is not null
+               ? DisplayText.Line(jid.ToString())
+               : jid.Bare.ToString();
+
+    /// <summary>
+    /// Who a message is from.
+    /// </summary>
+    /// <remarks>
+    /// By what the message is and not by the rooms one is in: a last line may
+    /// still arrive after leaving. The room stands before the name because one
+    /// can be in several, and in two of them somebody may be called bob.
+    /// </remarks>
+    private static string WhoSaid(XMPPMessage message)
+        => message.Type == MessageType.GroupChat || message.InARoom
+               ? DisplayText.Line(message.From.ToString())
+               : GetShortJid(message.From);
 
     #endregion
 
@@ -4352,7 +4534,7 @@ class Program
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine(@"
   ╔═══════════════════════════════════════════╗
-  ║           XMPPConsole (.NET 10)           ║
+  ║           XMPPConsole (.NET 11)           ║
   ║   WebSocket (RFC 7395) + Auto-Reconnect   ║
   ╚═══════════════════════════════════════════╝
 ");
@@ -4502,6 +4684,8 @@ Options:
                           but one https:// URL - that is how a file is handed
                           over; a link inside a sentence is not.
   -h, --help              show this help
+
+Exit code: 0 after a session that was ended, 1 when there never was one.
 
 Examples:
   XMPPConsole -j user@jabber.org -p secret

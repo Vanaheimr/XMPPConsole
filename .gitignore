@@ -27,8 +27,8 @@ artifacts/
 
 # The OMEMO store: the secret IdentityKey, every PreKey and every chain key,
 # and unencrypted at that. Whoever reads the file reads the conversations
-# along with it. It is written next to the executable, which today means bin/
-# - but only for as long as nobody publishes anywhere else.
+# along with it. It lies in the profile of the user now and no longer next to
+# the executable; this stays for whoever points XMPPCONSOLE_DATA in here.
 omemo-*.json
 
 # The chat logs from --chatlogs, and the files fetched with --storeChatMedia.

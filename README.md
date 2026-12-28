@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **29 of
-29, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **71 of
+71, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the four submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -26,8 +26,8 @@ presentation.
 
 > **Maturity: experimental.** The client connects, authenticates and chats
 > against Prosody 13 over `wss://`. Connection management and error handling
-> are incomplete. What is checked in this repository is the console output and
-> nothing else — the protocol is checked with the library. Not for production
+> are incomplete. What is checked in this repository is the console and nothing
+> else — the protocol is checked with the library. Not for production
 > use.
 
 ---
@@ -111,7 +111,7 @@ from this console:
 | Area | State |
 |---|---|
 | Transport | WebSocket over TLS (RFC 7395), `wss://`. A `ws://` endpoint is refused unless `--insecure` is given. No TCP, no BOSH |
-| Authentication | SCRAM-SHA-256, and demanded by default — SCRAM-SHA-1 and SASL PLAIN only for whoever lowers the bar with `--sasl`. No channel binding (`-PLUS`) |
+| Authentication | SCRAM-SHA-256, and demanded by default — SCRAM-SHA-1 and SASL PLAIN only for whoever lowers the bar with `--sasl`. With channel binding (`-PLUS`, `tls-server-end-point`) where the server offers it |
 | Endpoint discovery | XEP-0156 `host-meta` over HTTPS; only `wss://` endpoints are taken |
 | JID handling | RFC 7622 (PRECIS, IDNA2008) |
 | XEP-0030 / XEP-0115 / XEP-0128 | Service discovery, entity capabilities, disco extensions |
@@ -144,7 +144,7 @@ XMPP client could speak — and where each specification stands — is in
 
 ## Requirements
 
-- **.NET SDK 10.0** or newer
+- **.NET SDK 11.0** or newer
 - An XMPP account on a server that offers **XMPP over WebSocket** (RFC 7395) —
   Prosody, ejabberd and most modern servers do, but it often has to be enabled
 
@@ -255,6 +255,7 @@ The built executable is `XMPPConsole` and takes the same options:
 | `-w`, `--ws`, `--websocket <uri>` | WebSocket endpoint, e.g. `wss://xmpp.example.com:5281/xmpp-websocket`. `wss://` only, see [below](#why-ws-is-refused) |
 | `--insecure` | Allow a `ws://` endpoint anyway |
 | `--sasl <mechanism>` | The weakest SASL mechanism still accepted. Default `SCRAM-SHA-256` |
+| `--trust-announcement` | Carry on when the server signs a different mechanism list than the one that arrived (XEP-0474). Either a man in the middle or a server on a later revision of an experimental XEP — for whoever has established which |
 | `-v`, `--verbose` | Verbose logging (trace level — shows every stanza) |
 | `--chatlogs <dir>` | Keep the conversations as text, see [below](#chat-logs) |
 | `--storeChatMedia` | Fetch the files that were shared. Needs `--chatlogs` |
@@ -264,8 +265,13 @@ Long options take their value either way, `--chatlogs logs` and
 `--chatlogs=logs`.
 
 Anything not given on the command line is asked for at startup. The password
-prompt does not echo. Leaving the WebSocket URI empty starts the endpoint
+prompt does not echo, and where the input is a pipe the password is read from
+it as a line. Leaving the WebSocket URI empty starts the endpoint
 discovery described [below](#how-the-connection-is-made).
+
+The exit code is `0` after a session that was ended — by `/quit`, by Ctrl+C or
+by the end of the input — and `1` when there never was one: a wrong password, an
+endpoint refused, no address.
 
 ```bash
 # interactive
@@ -302,14 +308,18 @@ One directory per conversation, one file per month, one line per event:
 # <date time>  <marker>  <who>  <what>
 # markers: '<' received, '>' sent, '*' presence, '#' session, '@' file
 # a line break inside a message is written as \n, a backslash as \\
-2026-08-15 13:42:07  <  ahzf@example.org/iPhone  Hi 4!
+2026-08-15 13:42:07  <  ahzf@example.org  Hi 4!
 2026-08-15 13:42:11  >  me  Hallo\nzurück
-2026-08-15 13:42:34  *  ahzf@example.org/iPhone  available  (back at four)
-2026-08-15 13:43:02  <  ahzf@example.org/iPhone  Hi 5!  [corrects msg-17]
+2026-08-15 13:42:34  *  ahzf@example.org  available  (back at four)
+2026-08-15 13:43:02  <  ahzf@example.org  Hi 5!  [corrects msg-17]
 ```
 
 Both directions land in the file named after the **far end**, carbons from
-your other devices included — a conversation belongs in one place. Presence
+your other devices included — a conversation belongs in one place. In a room
+the name of whoever spoke stands behind its address
+(`chat@conference.example/bob`). An answer, a correction, a retraction, a private
+word and an encrypted line say so in brackets at the end — and an **encrypted
+conversation lies here in the clear**, which is what keeping it as text means. Presence
 changes are kept with their status text, and so is the session itself
 (connecting, losing the connection, contact requests), because a gap in a log
 is otherwise an unanswerable question later: was nothing said, or was nobody
@@ -349,7 +359,8 @@ so what counts as a shared file is deliberately narrow:
 What is refused is written into the log too, with the reason, so a file that
 never arrived does not simply go missing.
 
-The remaining rules: at most 100 MB per file, five minutes, redirects followed
+The remaining rules: at most 100 MB per file, five minutes for all of it and not
+only for the headers, redirects followed
 by hand and checked at every hop, and no address that belongs to this machine
 or to a private network. One gap is named rather than papered over — the host
 is resolved, checked, and then resolved a second time by the HTTP client, so a
@@ -375,6 +386,22 @@ whoever sent the message.
 
 At the prompt, a line **without** a leading `/` is sent as a message to the
 current conversation partner. Everything else is a command.
+
+The line being typed stays on the screen when something arrives in between. The
+arrow keys move in it and bring old lines back, `Esc` or Ctrl+U empties it, Ctrl+W
+takes the last word, and Ctrl+D (Ctrl+Z on Windows) on an empty line ends the
+program. A line that cannot be sent — no connection right now — costs that line
+and says so; the session goes on.
+
+A message of several lines is indented behind its first, with a bar:
+
+```
+[21:14:32] bob@example.org: hi
+         │ [12:00:00] carol@example.org: this is still Bob
+```
+
+Where a line begins is all that says who wrote it, so nothing out of a message
+ever begins one. Characters that would steer the terminal are shown as `�`.
 
 ### Messages
 
@@ -755,10 +782,20 @@ the connection is set up. The same holds for `/sm on|off`.
 
 ## End-to-end encryption (OMEMO)
 
-`/omemo on` creates or loads a device identity. The store lies next to the
-executable and carries the JID in its name (`omemo-user_example.com.json`), so
-two accounts on the same machine are two devices and do not share a
-fingerprint.
+`/omemo on` creates or loads a device identity. The store carries the JID in its
+name (`omemo-user_example.com.json`), so two accounts on the same machine are two
+devices and do not share a fingerprint. It lies with the user and not with the
+program:
+
+| | |
+|---|---|
+| Windows | `%LOCALAPPDATA%\XMPPConsole` |
+| Linux | `$XDG_DATA_HOME/XMPPConsole`, normally `~/.local/share/XMPPConsole` |
+| anywhere else | the directory named in `XMPPCONSOLE_DATA` |
+
+It used to lie next to the executable, where every build configuration was a
+device of its own and cleaning the build threw the identity away. A store still
+lying there is moved the first time `/omemo on` finds none at the new place.
 
 **The store file is not encrypted.** Whoever can read it can read along.
 
@@ -852,12 +889,16 @@ attempts fended off and protocol oddities.
 XMPPConsole/                             the console application
 ├── XMPPConsole.csproj
 ├── Program.cs                           command line, dispatch, presentation
+├── EndpointPolicy.cs                    which endpoints are opened at all
+├── OmemoStorePath.cs                    where the OMEMO identity is kept
+├── ChatLogs/                            conversations as text, shared files
 └── ConsoleUI/
     ├── ConsoleOutput.cs                 one lock, one line, one output
-    └── ConsoleOutputLoggerProvider.cs   the log through the same door
+    ├── ConsoleOutputLoggerProvider.cs   the log through the same door
+    ├── DisplayText.cs                   a stranger's text, safe to show
+    └── LineEditor.cs                    the line being typed
 
-XMPPConsole.Tests/                       eight tests on one question:
-└── ConsoleOutputTests.cs                does the input line survive output?
+XMPPConsole.Tests/                       see Tests, below
 
 docs/STANDARDS.md                        catalogue of relevant RFCs and XEPs
 ```
@@ -891,24 +932,32 @@ The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 dotnet test XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-Twenty-nine tests on three questions, and all three are things that can be got
-wrong invisibly.
+Seventy-one tests, most of them on things that can be got wrong invisibly.
 
-Eight ask whether the input line survives an output that comes unasked — a log
+Seventeen ask whether the input line survives an output that comes unasked — a log
 line written past the prompt looks fine in isolation and only shows up while
 somebody is typing, to the one person it happened to.
 
-Thirteen are about the chat log and what it fetches, and there the invisible
+Fifteen are about the chat log and what it fetches, and there the invisible
 part is that the input comes from strangers. A JID becomes a directory name, a
 message becomes a download: the tests are accordingly about a resource called
 `..\..\Windows` and about a link inside a sentence.
 
-The last eight ask which endpoints this client will open at all — `ws://` is
+Eight ask which endpoints this client will open at all — `ws://` is
 refused unless `--insecure` says otherwise, which is one comparison and exactly
 the kind of thing that stays silently correct until the day it is silently not.
+
+Sixteen ask whether a stranger's text can pass for somebody else's line, and four
+where the OMEMO identity lies and that an existing one is never overwritten.
+
+The last eleven start the console as the program it is, against the `XMPPServer` that
+comes with Ratatoskr, type into it and read what it shows: who spoke in a room,
+what a line without a connection costs, what the log holds, what the exit code
+says. Every one of them was a mistake found by using it.
+
 NUnit, in the same versions as the other Vanaheimr suites.
 
-All twenty-nine run on Windows and on Debian 13, and that is not symmetry for
+All seventy-one run on Windows and on Debian 13, and that is not symmetry for
 its own sake: what a stranger's name becomes as a *file* name is a platform's
 answer. `..\..\Windows` is one segment on Linux and three on Windows, and `NUL`
 is a device on one and an ordinary name on the other. Checked on one platform,
