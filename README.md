@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **71 of
-71, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **74 of
+74, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the four submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -319,8 +319,15 @@ your other devices included — a conversation belongs in one place. In a room
 the name of whoever spoke stands behind its address
 (`chat@conference.example/bob`). An answer, a correction, a retraction, a private
 word and an encrypted line say so in brackets at the end — and an **encrypted
-conversation lies here in the clear**, which is what keeping it as text means. Presence
-changes are kept with their status text, and so is the session itself
+conversation lies here in the clear**, which is what keeping it as text means.
+
+What is said in a room stands here when the room hands it back, which is when it
+was said for everybody else too — once, and as `me`. A line the room never hands
+back, because it refused it or because the session ended first, is written down at
+the end with `[not confirmed by the room]`. When somebody takes something back,
+that is a line of its own; the one taken back stays where it is.
+
+Presence changes are kept with their status text, and so is the session itself
 (connecting, losing the connection, contact requests), because a gap in a log
 is otherwise an unanswerable question later: was nothing said, or was nobody
 connected?
@@ -932,7 +939,7 @@ The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 dotnet test XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-Seventy-one tests, most of them on things that can be got wrong invisibly.
+Seventy-four tests, most of them on things that can be got wrong invisibly.
 
 Seventeen ask whether the input line survives an output that comes unasked — a log
 line written past the prompt looks fine in isolation and only shows up while
@@ -950,14 +957,14 @@ the kind of thing that stays silently correct until the day it is silently not.
 Sixteen ask whether a stranger's text can pass for somebody else's line, and four
 where the OMEMO identity lies and that an existing one is never overwritten.
 
-The last eleven start the console as the program it is, against the `XMPPServer` that
+The last fourteen start the console as the program it is, against the `XMPPServer` that
 comes with Ratatoskr, type into it and read what it shows: who spoke in a room,
 what a line without a connection costs, what the log holds, what the exit code
 says. Every one of them was a mistake found by using it.
 
 NUnit, in the same versions as the other Vanaheimr suites.
 
-All seventy-one run on Windows and on Debian 13, and that is not symmetry for
+All seventy-four run on Windows and on Debian 13, and that is not symmetry for
 its own sake: what a stranger's name becomes as a *file* name is a platform's
 answer. `..\..\Windows` is one segment on Linux and three on Windows, and `NUL`
 is a device on one and an ordinary name on the other. Checked on one platform,

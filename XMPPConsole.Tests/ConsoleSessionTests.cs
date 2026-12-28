@@ -17,6 +17,9 @@
 
 #region Usings
 
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
 using Microsoft.Extensions.Logging.Abstractions;
 
 using NUnit.Framework;
@@ -120,6 +123,39 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         private Task RoomSaysAsync(String Nick, String Body, String Type = "groupchat")
             => AliceSession.SendAsync($"<message from='{Room}/{Nick}' to='{AliceSession.FullJid}' type='{Type}' id='{Guid.NewGuid():N}'>" +
                                       $"<body>{Body}</body></message>");
+
+        /// <summary>
+        /// Has the room do what a room does with everything said in it: hand it
+        /// to everybody under the name of whoever said it, whoever said it
+        /// included, and give it a name of its own.
+        /// </summary>
+        private void RoomHandsBack()
+        {
+
+            var count = 0;
+
+            server.OnStanzaReceived += async (_, _, session, frame, _) =>
+            {
+
+                if (!frame.Contains("<message") || !frame.Contains("groupchat") || !frame.Contains($"{Room}\"") && !frame.Contains($"{Room}'"))
+                    return;
+
+                var stanza = XElement.Parse(frame);
+
+                if (stanza.Name.LocalName != "message")
+                    return;
+
+                stanza.SetAttributeValue("from", $"{Room}/alice");
+                stanza.SetAttributeValue("to",   session.FullJid);
+                stanza.Add(new XElement(XName.Get("stanza-id", "urn:xmpp:sid:0"),
+                                        new XAttribute("by", Room),
+                                        new XAttribute("id", $"room-{Interlocked.Increment(ref count)}")));
+
+                await session.SendAsync(stanza.ToString(SaveOptions.DisableFormatting));
+
+            };
+
+        }
 
         #endregion
 
@@ -345,6 +381,127 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 Assert.That(log,   Has.One.Match("  >  me  a corrected line  \\[correction\\]$"));
                 Assert.That(log,   Has.One.Match("  >  me  took back .+  \\[retraction\\]$"));
                 Assert.That(room,  Has.One.Match("  >  me  a private word  \\[privately to bob\\]$"));
+            });
+
+        }
+
+        #endregion
+
+        #region WhatIsSaidInARoom_IsInTheLogOnce()
+
+        /// <summary>
+        /// Said, corrected, answered, a file sent, taken back - and the room
+        /// hands each of it back. One line each, as ours.
+        /// </summary>
+        [Test]
+        public async Task WhatIsSaidInARoom_IsInTheLogOnce()
+        {
+
+            await using var console = await AliceAsync();
+
+            RoomHandsBack();
+            await EnterRoomAsync(console);
+
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                await AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat' id='q'>" +
+                                             $"<body>the question</body><stanza-id xmlns='urn:xmpp:sid:0' by='{Room}' id='room-q'/></message>");
+                await console.ShowsAsync($"{Room}/bob: the question");
+
+                // Each of them until it is back.
+                await console.TypeAsync("a typed line",           "/alice: a typed line");
+
+                // Not our own line, although that one was the last to arrive.
+                await console.TypeAsync("/re the answer",         "/alice ↩: ");
+                await console.TypeAsync("/fix a corrected line",  "/alice ✎: a corrected line");
+                await console.TypeAsync($"/send {file}",          "[file] ");
+                await console.TypeAsync("/unsay",                 "/alice took back what they said");
+
+                // And the retraction, having come back too, is nothing to take
+                // back.
+                await console.TypeAsync("/unsay",                 "Nothing has gone out here");
+
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ") || line.Contains(Path.GetFileName(file))).
+                                                Select(line => Regex.Replace(line[21..], "corrects msg-[^\\]]+", "corrects msg")),
+                            Is.EqualTo(new[] {
+                                ">  me  a typed line",
+                                ">  me  the answer  [answers room-q]",
+                                ">  me  a corrected line  [corrects msg]",
+                                $"@  {Room}  sent: {Path.GetFileName(file)}  (4 bytes)",
+                                ">  me  took back room-4  [retraction]"
+                            }));
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region WhatARoomNeverHandsBack_IsInTheLogAsThat()
+
+        /// <summary>
+        /// A room that refuses a line, or a session that ends before the room
+        /// answers, does not cost the line in the log.
+        /// </summary>
+        [Test]
+        public async Task WhatARoomNeverHandsBack_IsInTheLogAsThat()
+        {
+
+            await using var console = await AliceAsync();
+
+            await EnterRoomAsync(console);
+
+            await console.TypeAsync("into the void", $"Sent to {Room}");
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            Assert.That(console.LogOf(Room), Has.One.EndsWith("  >  me  into the void  [not confirmed by the room]"));
+
+        }
+
+        #endregion
+
+        #region WhatOthersTakeBack_IsInTheLog()
+
+        /// <summary>
+        /// Somebody takes a line back, one to one and in a room.
+        /// </summary>
+        [Test]
+        public async Task WhatOthersTakeBack_IsInTheLog()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            var id = await bob.SendMessageAsync(Alice, "a slip");
+            await console.ShowsAsync("a slip");
+            await bob.RetractMessageAsync(Alice, id);
+            await console.ShowsAsync("bob@localhost took back");
+
+            await EnterRoomAsync(console);
+            await AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat' id='r'>" +
+                                         $"<body>for clients that do not know this</body>{MessageRetraction.Extras("room-7")}</message>");
+            await console.ShowsAsync($"{Room}/bob took back");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(console.LogOf("bob@localhost"), Has.One.EndsWith($"  <  bob@localhost  took back {id}  [retraction]"));
+                Assert.That(console.LogOf(Room),            Has.One.EndsWith($"  <  {Room}/bob  took back room-7  [retraction]"));
             });
 
         }
