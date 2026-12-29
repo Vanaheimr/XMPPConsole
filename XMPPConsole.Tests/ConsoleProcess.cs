@@ -258,7 +258,38 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             process.Dispose();
 
             if (ownsDirectory)
-                Directory.Delete(directory, recursive: true);
+                await DeleteDirectoryAsync();
+
+        }
+
+        /// <summary>
+        /// Throws the directory away, and waits a moment where it is still in
+        /// use.
+        /// </summary>
+        /// <remarks>
+        /// On Windows a file can be held a little longer than the program that
+        /// had it open is there, and what is held cannot be deleted. The lock
+        /// file of the OMEMO keys is open until the very end. What is still
+        /// held after ten seconds is held by somebody, and that is said.
+        /// </remarks>
+        private async Task DeleteDirectoryAsync()
+        {
+
+            var watch = Stopwatch.StartNew();
+
+            while (true)
+            {
+                try
+                {
+                    Directory.Delete(directory, recursive: true);
+                    return;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException &&
+                                          watch.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    await Task.Delay(50);
+                }
+            }
 
         }
 
