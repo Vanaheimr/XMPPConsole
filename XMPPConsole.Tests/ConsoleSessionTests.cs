@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -680,6 +681,187 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
                 Assert.That(console.LogOf("bob@localhost"),
                             Has.One.Match($"sent: {Path.GetFileName(file)}  \\(4 bytes\\)  \\[id [^,]+\\]$"));
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) WhatGoesOut()
+
+        /// <summary>
+        /// Every message with a text that leaves the console: to whom, of which
+        /// type, what it says or takes back - and its id.
+        /// </summary>
+        private ConcurrentQueue<(String To, String Type, String Text, String Id)> WhatGoesOut()
+        {
+
+            var sent = new ConcurrentQueue<(String, String, String, String)>();
+
+            server.OnStanzaReceived += (_, _, session, frame, _) =>
+            {
+
+                if (session.FullJid?.ToString()?.StartsWith("alice@") == true && frame.Contains("<body"))
+                {
+
+                    var stanza   = XElement.Parse(frame);
+                    var retract  = stanza.Elements().FirstOrDefault(element => element.Name.LocalName == "retract");
+
+                    sent.Enqueue((stanza.Attribute("to")!.Value,
+                                  stanza.Attribute("type")?.Value ?? "normal",
+                                  retract is not null
+                                      ? $"took back {retract.Attribute("id")!.Value}"
+                                      : stanza.Elements().First(element => element.Name.LocalName == "body").Value,
+                                  stanza.Attribute("id")!.Value));
+
+                }
+
+                return Task.CompletedTask;
+
+            };
+
+            return sent;
+
+        }
+
+        #endregion
+
+        #region AFile_CanBeTakenBack()
+
+        /// <summary>
+        /// A file is something said as well: taken back is the file, and not the
+        /// line before it.
+        /// </summary>
+        [Test]
+        public async Task AFile_CanBeTakenBack()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            var sent = WhatGoesOut();
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
+                await console.TypeAsync("a line to be kept",  "Sent to bob@localhost");
+                await console.TypeAsync($"/send {file}",      "Sent.");
+                await console.TypeAsync("/unsay",             "Taken back");
+                await console.TypeAsync("/unsay",             "Nothing has gone out here");
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                var all = sent.ToArray();
+
+                Assert.That(all, Has.Length.EqualTo(3));
+                Assert.That(all[2].Text, Is.EqualTo($"took back {all[1].Id}"));
+
+                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"), 1);
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region APrivateWord_StaysPrivate()
+
+        /// <summary>
+        /// What is said to one occupant of a room, corrected and taken back
+        /// reaches that one and never the room - and what was said to everybody
+        /// is taken back in front of everybody.
+        /// </summary>
+        [Test]
+        public async Task APrivateWord_StaysPrivate()
+        {
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            RoomHandsBack();
+            await EnterRoomAsync(console);
+
+            await console.TypeAsync("said to all",                 "/alice: said to all");
+            await console.TypeAsync($"/msg {Room}/bob by command", "Sent to");
+
+            // In the room it is the line said to the room.
+            await console.TypeAsync("/unsay",                      "Taken back (room-1)");
+            await console.TypeAsync("/unsay",                      "Nothing has gone out here");
+
+            // And with him it is the one said to him.
+            await console.TypeAsync($"/to {Room}/bob",             $"Chatting with: {Room}/bob");
+            await console.TypeAsync("/unsay",                      "Taken back (msg-");
+            await console.TypeAsync("in confidence",               "Sent to");
+            await console.TypeAsync("/fix in all confidence",      "Corrected to");
+            await console.TypeAsync("/unsay",                      "Taken back (msg-");
+            await console.TypeAsync("/unsay",                      "Nothing has gone out here");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            var all = sent.ToArray();
+
+            Assert.That(all.Select(message => (message.To, message.Type, message.Text)),
+                        Is.EqualTo(new[] {
+                            (Room,           "groupchat",  "said to all"),
+                            ($"{Room}/bob",  "chat",       "by command"),
+                            (Room,           "groupchat",  "took back room-1"),
+                            ($"{Room}/bob",  "chat",       $"took back {all[1].Id}"),
+                            ($"{Room}/bob",  "chat",       "in confidence"),
+                            ($"{Room}/bob",  "chat",       "in all confidence"),
+                            ($"{Room}/bob",  "chat",       $"took back {all[4].Id}")
+                        }));
+
+            EveryReferenceLeadsToALine(console.LogOf(Room), 4);
+
+        }
+
+        #endregion
+
+        #region AFileForOne_StaysPrivate()
+
+        /// <summary>
+        /// The same for a file.
+        /// </summary>
+        [Test]
+        public async Task AFileForOne_StaysPrivate()
+        {
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+                await EnterRoomAsync(console);
+
+                await console.TypeAsync($"/to {Room}/bob",  $"Chatting with: {Room}/bob");
+                await console.TypeAsync($"/send {file}",    "Sent.");
+                await console.TypeAsync("/unsay",           "Taken back (msg-");
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                Assert.That(sent.Select(message => (message.To, message.Type)),
+                            Is.EqualTo(new[] { ($"{Room}/bob", "chat"), ($"{Room}/bob", "chat") }));
+
+                Assert.That(console.LogOf(Room), Has.One.Match($"sent: {Path.GetFileName(file)}  \\(4 bytes\\)  \\[id [^,]+, privately to bob\\]$"));
 
             }
             finally

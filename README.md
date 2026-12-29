@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **98 of
-98, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **101 of
+101, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -473,6 +473,12 @@ what it takes back is the line under the name the *room* gave it — and that na
 arrives only when the room hands our own line back, so the console notes it from
 the reflection and not from the send. An **encrypted** line comes back
 unreadable, and only its name is taken from it.
+
+A file is something said as well, and what is taken back then is the message
+about it — the file stays with the storage service. One occupant of a room is a
+conversation of their own: after `/to room@service/nick` everything typed goes to
+that one alone, and `/unsay` takes back what was said to them. In the room itself
+it takes back what was said to everybody, whatever was whispered since.
 
 A line that went out encrypted is taken back encrypted, the `<retract/>` inside
 the envelope: in the clear the request would name the line and tell everybody
