@@ -590,7 +590,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         /// </summary>
         [TestCase("<status code='307'/>",                       "kicked out of",        "this console was kicked out of " + Room)]
         [TestCase("<status code='301'/>",                       "banned from",          "this console was banned from "   + Room)]
-        [TestCase("<status code='322'/>",                       "removed from",         "this console was removed from "  + Room)]
+        [TestCase("<status code='321'/>",                       "removed from " + Room, "this console was removed from "  + Room)]
+        [TestCase("<status code='322'/>",                       "(members only now)",   "this console was removed from "  + Room)]
         [TestCase("<destroy><reason>moved</reason></destroy>",  "has been taken down",  Room + " has been taken down")]
         public async Task ThrownOutOfItsRoom_NothingIsSaidThere(String Why, String Shown, String Refused)
         {
