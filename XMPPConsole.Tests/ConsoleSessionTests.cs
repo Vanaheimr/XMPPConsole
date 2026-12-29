@@ -170,6 +170,54 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region (private) A room after an outage
+
+        /// <summary>
+        /// The room answers whoever comes in from now on.
+        /// </summary>
+        /// <param name="Answer">
+        /// What it says to this attempt - they are counted from one -, each of it
+        /// a stanza without its address.
+        /// </param>
+        /// <returns>What was asked for: the address in the room, once for every attempt.</returns>
+        private ConcurrentQueue<String> RoomAnswers(Func<Int32, String[]> Answer)
+        {
+
+            var asked = new ConcurrentQueue<String>();
+
+            server.OnStanzaReceived += async (_, _, session, frame, _) =>
+            {
+
+                if (!frame.Contains("<presence") || !frame.Contains("http://jabber.org/protocol/muc") || !frame.Contains(Room))
+                    return;
+
+                asked.Enqueue(XElement.Parse(frame).Attribute("to")!.Value);
+
+                foreach (var stanza in Answer(asked.Count))
+                    await session.SendAsync(stanza.Replace(" from=", $" to='{session.FullJid}' from="));
+
+            };
+
+            return asked;
+
+        }
+
+        private static String IsPresent(String Nick, String Status = "")
+            => $"<presence from='{Room}/{Nick}'><x xmlns='http://jabber.org/protocol/muc#user'>" +
+               $"<item affiliation='member' role='participant'/>{Status}</x></presence>";
+
+        private const String Yourself = "<status code='110'/>";
+
+        private static String Refuses(String Condition)
+            => $"<presence from='{Room}/alice' type='error'><x xmlns='http://jabber.org/protocol/muc'/>" +
+               $"<error type='cancel'><{Condition} xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>";
+
+        private static String SaidBefore(String Nick, String Id, String Body)
+            => $"<message from='{Room}/{Nick}' type='groupchat' id='{Id}'><body>{Body}</body>" +
+               $"<delay xmlns='urn:xmpp:delay' from='{Room}' stamp='{DateTime.UtcNow.AddSeconds(-30):yyyy-MM-ddTHH:mm:ssZ}'/></message>";
+
+        #endregion
+
         #region (private) References in the log
 
         /// <summary>
@@ -384,6 +432,174 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                             Does.EndWith("connection: Reconnecting -> Disconnected"));
 
             });
+
+        }
+
+        #endregion
+
+        #region AfterAnOutage_TheConsoleIsBackInItsRoom(SaysSoBefore)
+
+        /// <summary>
+        /// Whoever was in a room before an outage is in it afterwards, reads what
+        /// was said in between, and nothing of it twice.
+        /// </summary>
+        /// <param name="SaysSoBefore">
+        /// Whether the room says that its service is shutting down, as one does
+        /// before it is started anew.
+        /// </param>
+        [Test]
+        public async Task AfterAnOutage_TheConsoleIsBackInItsRoom([Values] Boolean SaysSoBefore)
+        {
+
+            server.OfferStreamResumption = false;
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+
+            await AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat' id='m1'><body>said before</body></message>");
+            await console.ShowsAsync("said before");
+
+            var asked = RoomAnswers(_ => [ IsPresent ("bob"),
+                                           IsPresent ("alice", Yourself),
+                                           SaidBefore("bob", "m1", "said before"),
+                                           SaidBefore("bob", "m2", "said meanwhile") ]);
+
+            if (SaysSoBefore)
+            {
+                await AliceSession.SendAsync(IsPresent("alice", Yourself + "<status code='332'/>").
+                                                 Replace("<presence ", $"<presence type='unavailable' to='{AliceSession.FullJid}' "));
+                await console.ShowsAsync("the service is shutting down");
+            }
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync($"Back in {Room} as 'alice', 2 present");
+            await console.ShowsAsync("said meanwhile");
+            await console.TypeAsync ("here again", $"Sent to {Room}");
+            await console.TypeAsync ("/quit");
+            await console.ExitsAsync();
+
+            var log = console.LogOf(Room);
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(asked, Is.EqualTo(new[] { $"{Room}/alice" }));
+
+                Assert.That(sent.Select(message => (message.To, message.Type, message.Text)),
+                            Is.EqualTo(new[] { (Room, "groupchat", "here again") }));
+
+                Assert.That(log, Has.One.Contains("said before"));
+                Assert.That(log, Has.One.Contains("said meanwhile"));
+                Assert.That(log, Has.One.Match   ("back in the room as 'alice', away since 20"));
+
+            });
+
+        }
+
+        #endregion
+
+        #region AStreamTakenUpAgain_LeavesTheRoomAlone()
+
+        /// <summary>
+        /// Where the server takes the old stream up again, nobody was ever out of
+        /// the room, and nobody comes into it.
+        /// </summary>
+        [Test]
+        public async Task AStreamTakenUpAgain_LeavesTheRoomAlone()
+        {
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+
+            var asked = RoomAnswers(_ => []);
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync("Reconnect succeeded!");
+            await console.TypeAsync ("still here", $"Sent to {Room}");
+
+            Assert.That(sent.Single().Type,  Is.EqualTo("groupchat"));
+            Assert.That(asked,               Is.Empty);
+
+        }
+
+        #endregion
+
+        #region OutsideOfItsRoom_NothingIsSaidThere()
+
+        /// <summary>
+        /// While the room does not let us back in, what is typed for it goes
+        /// nowhere and says so, and /part ends the waiting.
+        /// </summary>
+        /// <remarks>
+        /// It went out as a word to the address of the room alone, was reported
+        /// as sent, and stood in the log as said.
+        /// </remarks>
+        [Test]
+        public async Task OutsideOfItsRoom_NothingIsSaidThere()
+        {
+
+            server.OfferStreamResumption = false;
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+
+            _ = RoomAnswers(_ => [ Refuses("conflict") ]);
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync($"Not back in {Room} yet: the name 'alice' is taken in there. Trying on.");
+
+            var refused = $"this console is not back in {Room} yet";
+
+            await console.TypeAsync("to everybody",               refused);
+            await console.TypeAsync($"/msg {Room}/bob to one",    refused);
+            await console.TypeAsync("/pm bob to one",             refused);
+            await console.TypeAsync("/rooms",                     $"{Room}  as 'alice'  (not back in yet)");
+            await console.TypeAsync("/msg bob@localhost a word",  "Sent to bob@localhost");
+            await console.TypeAsync("/part",                      $"Not going back into {Room}");
+            await console.TypeAsync("/rooms",                     "In no room.");
+
+            Assert.That(sent.Select(message => message.To), Is.EqualTo(new[] { "bob@localhost" }));
+            Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")), Is.Empty);
+
+        }
+
+        #endregion
+
+        #region AnEncryptedRoomThatIsNoneAnyMore_SaysSo()
+
+        /// <summary>
+        /// A room that was started anew has forgotten what it was set to. That
+        /// lines go out in the clear from now on is said before the first one.
+        /// </summary>
+        [Test]
+        public async Task AnEncryptedRoomThatIsNoneAnyMore_SaysSo()
+        {
+
+            server.OfferStreamResumption = false;
+
+            await using var console = await AliceAsync();
+
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+            await EnterRoomAsync(console, NamesItsOccupants: true);
+
+            _ = RoomAnswers(_ => [ IsPresent("bob"), IsPresent("alice", Yourself) ]);
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync($"Back in {Room} as 'alice'");
+            await console.ShowsAsync($"What is said in {Room} went out encrypted before, and goes out in the clear now");
 
         }
 

@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **111 of
-111, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **126 of
+126, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -780,9 +780,26 @@ seconds at the end. `/who` says which of the two it is.
   takes the place of that, and after five attempts it is over.
 - **A refused login ends it**, with the option as well as without. Only a server
   that says it cannot check the login *right now* is asked again.
-- The rooms are only still there if the server takes the old stream up again
-  (XEP-0198), which it does for some minutes at most. After that they have to be
-  entered again with `/join`.
+
+**The console goes back into its rooms.** Where the server takes the old stream up
+again (XEP-0198) it never left them. Otherwise the new stream begins outside of
+every room, and it enters each one again that was not left with `/part`, under the
+name it had there — after `/disconnect` and `/reconnect` as well.
+
+- What was said in between is shown and logged, as far as the room still has it.
+  Many give their last twenty lines and no more. What had already been there is
+  not shown a second time, and the log of the room says since when nobody was
+  listening.
+- A room that does not let the console in is asked again for about a quarter of an
+  hour. Right after an outage that is ordinary: its service may still be starting,
+  or still have the old session standing in the room under the same name. A ban, a
+  password or a list of members ends it at once.
+- Until then nothing can be said there, neither to everybody nor to one of them,
+  and a line typed for the room says so. `/rooms` shows it as `not back in yet`,
+  `/join` tries at once, and `/part` gives it up.
+- A room that its service did not keep comes back as a new one, without anything it
+  was set to. If lines went out encrypted there before and cannot any more, that is
+  said before the first one.
 
 ### Why `ws://` is refused
 

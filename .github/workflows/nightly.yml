@@ -128,7 +128,7 @@ jobs:
       - name: Build
         run: dotnet build XMPPConsole.Tests/XMPPConsole.Tests.csproj --configuration Release
 
-      # Expect the same 111 passed, 0 skipped the gate owes. A different number
+      # Expect the same 126 passed, 0 skipped the gate owes. A different number
       # against master is the point of the workflow, in either direction: fewer
       # means something stopped being measured.
       - name: Test

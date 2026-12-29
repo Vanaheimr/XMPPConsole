@@ -183,6 +183,25 @@ class Program
         = new ((room, named) => _lastOwn[room] = (named, MessageType.GroupChat, true));
 
     /// <summary>
+    /// The rooms to go back into after an outage.
+    /// </summary>
+    private static readonly RoomsToReturnTo _roomsToReturnTo
+        = new (EnterAgainAsync,
+               room => _client?.Room(room) is { State: not MucRoomState.Joining },
+               (_, what) => WriteWarning(what));
+
+    /// <summary>
+    /// Ends with the connection that stands, or stood last.
+    /// </summary>
+    private static CancellationToken _thisConnection;
+
+    /// <summary>
+    /// What was said in the rooms so far, which a room repeats to whoever comes
+    /// back.
+    /// </summary>
+    private static readonly RoomLinesSeen _roomLinesSeen = new();
+
+    /// <summary>
     /// XEP-0384: the keys of this account, once they have been opened - and
     /// what keeps a second console from opening them too.
     /// </summary>
@@ -429,7 +448,8 @@ class Program
         // a list of messages from names that appear from nowhere.
         client.OnOccupantJoined            += (timestamp, sender, room, occupant, why, ct) => { RoomNote(room, $"{occupant.Nick} is here"); return Task.CompletedTask; };
         client.OnOccupantLeft              += (timestamp, sender, room, occupant, why, ct) => { RoomNote(room, $"{occupant.Nick} has gone"); return Task.CompletedTask; };
-        client.OnOccupantRenamed           += (timestamp, sender, room, oldNick, newNick, isSelf, ct) => { RoomNote(room, $"{oldNick} is now {newNick}"); return Task.CompletedTask; };
+        client.OnOccupantRenamed           += (timestamp, sender, room, oldNick, newNick, isSelf, ct) => { if (isSelf) NoteRoom(room); RoomNote(room, $"{oldNick} is now {newNick}"); return Task.CompletedTask; };
+        client.OnRoomJoined                += (timestamp, sender, room,            ct) => { NoteRoom(room); return Task.CompletedTask; };
         client.OnRoomSubject               += (timestamp, sender, room, subject, by, ct) => { RoomNote(room, subject.Length == 0 ? "the subject was removed" : $"subject: {DisplayText.Line(subject)}"); return Task.CompletedTask; };
         client.OnRoomLeft                  += (timestamp, sender, room, why,      ct) => { HandleRoomLeft(room, why); return Task.CompletedTask; };
 
@@ -468,6 +488,23 @@ class Program
             // a question later - was nothing said, or was nobody connected? -
             // and this is the only place that answers it.
             LogConnection(inTheLog);
+
+            // Read off while it can be: a new stream has a new list of rooms,
+            // and that one is empty.
+            if (oldState == ConnectionState.Connected)
+                foreach (var room in client.Rooms.Values.Where(room => room.State != MucRoomState.Joining))
+                {
+                    NoteRoom(room);
+                    _roomsToReturnTo.Lost(room.Address, DateTime.Now);
+                }
+
+            // Beside this and not in it: a room answers over the connection that
+            // is just being reported.
+            if (newState == ConnectionState.Connected)
+            {
+                _thisConnection = ct;
+                _ = _roomsToReturnTo.ReturnAsync(ct);
+            }
 
             return Task.CompletedTask;
 
@@ -1017,7 +1054,11 @@ class Program
             try
             {
 
-                if (input.StartsWith('/'))
+                if (NotInItsRoom(input) is JID outside)
+                    Console.WriteLine($"[!] Not done, this console is not back in {outside} yet. " +
+                                      $"/join {outside} tries at once, /part gives it up.");
+
+                else if (input.StartsWith('/'))
                     await ProcessCommandAsync(input, ct);
                 else
                     await ProcessTypedLineAsync(input);
@@ -1047,6 +1088,54 @@ class Program
             }
 
         }
+
+    }
+
+    /// <summary>
+    /// The room this line is for, when that is one we belong in and have not got
+    /// back into - or null when nothing speaks against it.
+    /// </summary>
+    /// <remarks>
+    /// Outside of a room its address is one like any other: what was meant for
+    /// everybody went to it as a word to nobody, and was reported and logged as
+    /// said.
+    /// </remarks>
+    private static JID? NotInItsRoom(String Input)
+    {
+
+        var parts  = Input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        var to     = parts[0].ToLowerInvariant() switch {
+
+                         "/msg" or "/m"
+                             => parts.Length > 1 ? JID.TryParse(parts[1]) : null,
+
+                         // /omemo on <jid> <text>, the one of them that says something.
+                         "/omemo"
+                             => parts.Length > 3 && parts[1].Equals("on", StringComparison.OrdinalIgnoreCase)
+                                    ? JID.TryParse(parts[2])
+                                    : null,
+
+                         "/fix"       or "/corr"         or "/re"            or "/reply"      or
+                         "/send"      or "/file"         or "/unsay"         or "/retract"    or
+                         "/pm"        or "/nick"         or "/topic"         or "/subject"    or
+                         "/invite"    or "/kick"         or "/ban"           or "/voice"      or
+                         "/askvoice"  or "/grantvoice"   or "/denyvoice"     or "/holdnick"   or
+                         "/typing"    or "/paused"       or "/roomencrypt"   or "/mark"       or
+                         "/affiliations"                 or "/destroyroom"
+                             => _client?.CurrentChatPartner,
+
+                         var other
+                             => other.StartsWith('/') ? null : _client?.CurrentChatPartner
+
+                     };
+
+        // Without a connection that is what there is to say.
+        return to is JID somebody &&
+               _client is { IsConnected: true } &&
+               _roomsToReturnTo.IsOutside(somebody)
+                   ? somebody.Bare
+                   : null;
 
     }
 
@@ -2179,6 +2268,9 @@ class Program
             return;
         }
 
+        // One at a time - see RoomsToReturnTo.
+        await _roomsToReturnTo.StopAsync(room);
+
         var nick     = parts.Length > 1 ? parts[1] : client.BareJid.Localpart ?? "guest";
         var outcome  = await client.JoinRoomAsync(room, nick);
 
@@ -2243,10 +2335,91 @@ class Program
     }
 
     /// <summary>
+    /// Notes that we are in this room, and how what is said there goes out.
+    /// </summary>
+    private static void NoteRoom(MucRoom Room)
+        => _roomsToReturnTo.Entered(Room.Address,
+                                    Room.Nick,
+                                    _client!.OmemoEnabled &&
+                                    _client .CannotEncryptInRoom(Room.Address) is null);
+
+    /// <summary>
+    /// XEP-0045: enters a room once more, after an outage.
+    /// </summary>
+    /// <remarks>
+    /// As <c>/join</c> does, but nobody asked for it just now: the conversation
+    /// stays the one it is, and of what was said before only the part is shown
+    /// that was missed - see <see cref="RoomLinesSeen"/>.
+    /// </remarks>
+    private static async Task<RoomsToReturnTo.Answer> EnterAgainAsync(RoomsToReturnTo.Visit Visit, CancellationToken CancellationToken)
+    {
+
+        var client   = _client!;
+
+        // More than the usual twenty, where a room gives more to whoever asks.
+        var outcome  = await client.JoinRoomAsync(Visit.Room,
+                                                  Visit.Nick,
+                                                  historyMaxStanzas:  200,
+                                                  cancellationToken:  CancellationToken);
+
+        if (outcome.TimedOut)
+            return new ("it does not answer");
+
+        if (outcome.Refusal is StanzaError refusal)
+            return refusal.Condition switch {
+                       "conflict"               => new ($"the name '{Visit.Nick}' is taken in there"),
+                       "not-authorized"         => new ("it wants a password",  IsFinal: true),
+                       "registration-required"  => new ("it is members-only",   IsFinal: true),
+                       "forbidden"              => new ("we are banned from it", IsFinal: true),
+                       "not-allowed"            => new ("it is gone, and may not be created again", IsFinal: true),
+                       _                        => new (refusal.ToString())
+                   };
+
+        var room  = outcome.Room!;
+        var more  = "";
+
+        // Not kept by its service, which was started anew: what it was set to
+        // is gone with it.
+        if (room.WasCreated)
+            more = await client.CreateInstantRoomAsync(room.Address, CancellationToken)
+                       ? " - as a new room, the old one was gone"
+                       : " - as a new room which stayed locked, so nobody else can enter it";
+
+        WriteSystemMessage($"Back in {room.Address} as '{room.Nick}', {room.Occupants.Count} present{more}");
+
+        _chatLog?.System(DateTime.Now,
+                         $"back in the room as '{room.Nick}'" +
+                         (Visit.Since is DateTime since ? $", away since {since:yyyy-MM-dd HH:mm:ss}" : "") +
+                         more,
+                         room.Address.ToString());
+
+        // Said before the first line and not after it.
+        if (Visit.Encrypted && client.CannotEncryptInRoom(room.Address) is String why)
+            WriteWarning($"What is said in {room.Address} went out encrypted before, and goes out in the clear now: {why}");
+
+        return new (null);
+
+    }
+
+    /// <summary>
     /// XEP-0045: leaves the current room.
     /// </summary>
     private static async Task ProcessPartCommandAsync(String args)
     {
+
+        // One we have not got back into yet.
+        if (_client?.CurrentChatPartner is JID partner && _roomsToReturnTo.IsOutside(partner))
+        {
+
+            _roomsToReturnTo.Forget(partner);
+
+            await _roomsToReturnTo.StopAsync(partner);
+            await _client.SetChatPartnerAsync(null);
+
+            Console.WriteLine($"  Not going back into {partner.Bare}");
+            return;
+
+        }
 
         var room = CurrentRoom;
 
@@ -2709,6 +2882,8 @@ class Program
     private static void HandleRoomDestroyed(MucRoomDestroyed Destroyed)
     {
 
+        _roomsToReturnTo.Forget(Destroyed.Room);
+
         using var scope = Output();
 
         WriteWarning($"{GetShortJid(Destroyed.Room)} has been taken down" +
@@ -2773,15 +2948,23 @@ class Program
     private static void ShowRooms()
     {
 
-        var rooms = _client?.Rooms;
+        var rooms    = _client?.Rooms;
+        var outside  = _roomsToReturnTo.Outside;
+
+        foreach (var visit in outside)
+            Console.WriteLine($"{visit.Room}  as '{visit.Nick}'  (not back in yet)");
 
         if (rooms is null || rooms.Count == 0)
         {
+
+            if (outside.Count > 0)
+                return;
+
             Console.WriteLine("In no room. /join <room@service> [nick]");
             return;
         }
 
-        foreach (var room in rooms.Values)
+        foreach (var room in rooms.Values.Where(room => outside.All(visit => visit.Room != room.Address)))
         {
 
             Console.ForegroundColor = ConsoleColor.Cyan;
@@ -4150,6 +4333,9 @@ class Program
     private static void HandleMessage(XMPPMessage message)
     {
 
+        if (_roomLinesSeen.IsRepeated(message))
+            return;
+
         // XEP-0424: our own line coming back out of a room carries the name
         // the room gave it, which is the only name a retraction may use
         // there. Recorded before anything is drawn, because it is about what
@@ -4455,6 +4641,18 @@ class Program
     /// </remarks>
     private static void HandleRoomLeft(MucRoom room, MucUserInfo? why)
     {
+
+        // Shut down is not thrown out: a server says so to everybody before it
+        // is started anew. Usually the connection goes with it - and where it
+        // does not, only the rooms are away for a moment.
+        if (why?.Has(MucStatus.Shutdown) == true)
+        {
+            _roomsToReturnTo.Lost(room.Address, DateTime.Now);
+            _ = _roomsToReturnTo.ReturnAsync(room.Address, Later: true, _thisConnection);
+        }
+
+        else
+            _roomsToReturnTo.Forget(room.Address);
 
         using var scope = Output();
 
