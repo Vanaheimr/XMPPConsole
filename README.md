@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **126 of
-126, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **133 of
+133, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -531,6 +531,13 @@ Leaving, being kicked, being banned and the service shutting down all arrive as
 the same stanza, and the status codes are the only thing that tells them apart.
 Reported as "you have left the room" they read identically — and the one thing
 worth knowing, whether coming back is worth trying, would be the part dropped.
+
+Whoever was thrown out still has the room as their conversation, and outside of it
+its address is one like any other: a line typed there would go to it as a private
+word to nobody. So nothing is sent to a room that put you out or was taken down,
+nor to anybody in it, and the line says why. `/rooms` shows it as `not in it any
+more`, `/join` asks to be let in again, and `/part` leaves it at that. The console
+does not go back there by itself, not even after an outage.
 
 ### What was said before
 

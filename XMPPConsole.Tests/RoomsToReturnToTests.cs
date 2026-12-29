@@ -160,6 +160,44 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region PutOut_NobodyGoesBack()
+
+        /// <summary>
+        /// Thrown out of a room, nobody goes back into it by themselves - but it
+        /// is known that we are outside, until somebody enters it again. A room
+        /// that was left is none of them, although it says goodbye as well.
+        /// </summary>
+        [Test]
+        public async Task PutOut_NobodyGoesBack()
+        {
+
+            var rooms = Rooms();
+
+            rooms.Entered(Chat,  "alice");
+            rooms.Entered(Other, "alice");
+
+            rooms.Forget(Other);
+
+            Assert.That(rooms.PutOut(Chat,  "kicked out"),  Is.True);
+            Assert.That(rooms.PutOut(Other, "left"),        Is.False);
+
+            await rooms.ReturnAsync(CancellationToken.None);
+            await rooms.ReturnAsync(Chat, false, CancellationToken.None);
+
+            Assert.That(attempts,                         Is.Empty);
+            Assert.That(rooms.OutsideOf(Chat)?.PutOut,    Is.EqualTo("kicked out"));
+            Assert.That(rooms.IsOutside(Other),           Is.False);
+
+            // Let in again, and out once more with the connection.
+            rooms.Entered(Chat, "alice");
+            await rooms.ReturnAsync(CancellationToken.None);
+
+            Assert.That(attempts,  Has.Count.EqualTo(1));
+
+        }
+
+        #endregion
+
         #region OnlyOneAttemptAtATime()
 
         /// <summary>

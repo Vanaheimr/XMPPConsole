@@ -208,6 +208,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         private const String Yourself = "<status code='110'/>";
 
+        /// <summary>
+        /// Somebody is out of the room - and what stands beside that says why.
+        /// </summary>
+        private String Goes(String Nick, String Why)
+            => IsPresent(Nick, Why).Replace("<presence ", $"<presence type='unavailable' to='{AliceSession.FullJid}' ");
+
         private static String Refuses(String Condition)
             => $"<presence from='{Room}/alice' type='error'><x xmlns='http://jabber.org/protocol/muc'/>" +
                $"<error type='cancel'><{Condition} xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error></presence>";
@@ -469,8 +475,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             if (SaysSoBefore)
             {
-                await AliceSession.SendAsync(IsPresent("alice", Yourself + "<status code='332'/>").
-                                                 Replace("<presence ", $"<presence type='unavailable' to='{AliceSession.FullJid}' "));
+                await AliceSession.SendAsync(Goes("alice", Yourself + "<status code='332'/>"));
                 await console.ShowsAsync("the service is shutting down");
             }
 
@@ -572,6 +577,111 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             Assert.That(sent.Select(message => message.To), Is.EqualTo(new[] { "bob@localhost" }));
             Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")), Is.Empty);
+
+        }
+
+        #endregion
+
+        #region ThrownOutOfItsRoom_NothingIsSaidThere(Why, Shown, Refused)
+
+        /// <summary>
+        /// Out of a room without having left it, what is typed for it goes nowhere
+        /// and says so - whatever the reason was.
+        /// </summary>
+        [TestCase("<status code='307'/>",                       "kicked out of",        "this console was kicked out of " + Room)]
+        [TestCase("<status code='301'/>",                       "banned from",          "this console was banned from "   + Room)]
+        [TestCase("<status code='322'/>",                       "removed from",         "this console was removed from "  + Room)]
+        [TestCase("<destroy><reason>moved</reason></destroy>",  "has been taken down",  Room + " has been taken down")]
+        public async Task ThrownOutOfItsRoom_NothingIsSaidThere(String Why, String Shown, String Refused)
+        {
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+            await AliceSession.SendAsync(Goes("alice", Yourself + Why));
+            await console.ShowsAsync(Shown);
+
+            var refused = $"Not done, {Refused}. /join {Room} asks to be let in again";
+
+            await console.TypeAsync("to everybody",               refused);
+            await console.TypeAsync($"/msg {Room}/bob to one",    refused);
+            await console.TypeAsync("/pm bob to one",             refused);
+            await console.TypeAsync("/rooms",                     $"{Room}  as 'alice'  (not in it any more)");
+            await console.TypeAsync("/msg bob@localhost a word",  "Sent to bob@localhost");
+            await console.TypeAsync("/part",                      $"Not going back into {Room}");
+            await console.TypeAsync("/rooms",                     "In no room.");
+
+            Assert.That(sent.Select(message => message.To), Is.EqualTo(new[] { "bob@localhost" }));
+            Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")), Is.Empty);
+
+        }
+
+        #endregion
+
+        #region ThrownOutOfItsRoom_OnlyJoinGoesBack()
+
+        /// <summary>
+        /// An outage is no way back into a room that threw us out. /join is, and
+        /// then there is nothing left that holds a line back.
+        /// </summary>
+        [Test]
+        public async Task ThrownOutOfItsRoom_OnlyJoinGoesBack()
+        {
+
+            server.OfferStreamResumption = false;
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+            await AliceSession.SendAsync(Goes("alice", Yourself + "<status code='307'/>"));
+            await console.ShowsAsync("kicked out of");
+
+            var asked = RoomAnswers(_ => [ IsPresent("bob"), IsPresent("alice", Yourself) ]);
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync("Reconnect succeeded!");
+            await console.TypeAsync ("anybody there", $"this console was kicked out of {Room}");
+            Assert.That(asked, Is.Empty);
+
+            // The first "In <room> as" was for the first time in there.
+            await console.TypeAsync ($"/join {Room} alicia");
+            await console.TypeAsync ("in again", $"Sent to {Room}");
+
+            Assert.That(asked, Is.EqualTo(new[] { $"{Room}/alicia" }));
+            Assert.That(sent.Select(message => (message.To, message.Type, message.Text)),
+                        Is.EqualTo(new[] { (Room, "groupchat", "in again") }));
+
+        }
+
+        #endregion
+
+        #region LeftByOneself_IsNotThrownOut()
+
+        /// <summary>
+        /// A room says goodbye to whoever leaves it with the same stanza.
+        /// </summary>
+        [Test]
+        public async Task LeftByOneself_IsNotThrownOut()
+        {
+
+            await using var console = await AliceAsync();
+
+            await EnterRoomAsync(console);
+
+            server.OnStanzaReceived += async (_, _, session, frame, _) =>
+            {
+                if (frame.Contains("<presence") && frame.Contains("unavailable") && frame.Contains(Room))
+                    await session.SendAsync(Goes("alice", Yourself));
+            };
+
+            await console.TypeAsync ("/part",  $"Left {Room}");
+            await console.ShowsAsync($"] left {Room}");
+            await console.TypeAsync ("/rooms", "In no room.");
 
         }
 

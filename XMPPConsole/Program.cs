@@ -1054,9 +1054,12 @@ class Program
             try
             {
 
-                if (NotInItsRoom(input) is JID outside)
-                    Console.WriteLine($"[!] Not done, this console is not back in {outside} yet. " +
-                                      $"/join {outside} tries at once, /part gives it up.");
+                if (NotInItsRoom(input) is RoomsToReturnTo.Visit outside)
+                    Console.WriteLine(outside.PutOut is String what
+                                          ? $"[!] Not done, {what}. " +
+                                            $"/join {outside.Room} asks to be let in again, /part leaves it at that."
+                                          : $"[!] Not done, this console is not back in {outside.Room} yet. " +
+                                            $"/join {outside.Room} tries at once, /part gives it up.");
 
                 else if (input.StartsWith('/'))
                     await ProcessCommandAsync(input, ct);
@@ -1092,15 +1095,16 @@ class Program
     }
 
     /// <summary>
-    /// The room this line is for, when that is one we belong in and have not got
-    /// back into - or null when nothing speaks against it.
+    /// The room this line is for, when that is one we did not leave and are not
+    /// in: not back yet after an outage, thrown out, or taken down. Or null when
+    /// nothing speaks against it.
     /// </summary>
     /// <remarks>
     /// Outside of a room its address is one like any other: what was meant for
     /// everybody went to it as a word to nobody, and was reported and logged as
     /// said.
     /// </remarks>
-    private static JID? NotInItsRoom(String Input)
+    private static RoomsToReturnTo.Visit? NotInItsRoom(String Input)
     {
 
         var parts  = Input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -1132,9 +1136,8 @@ class Program
 
         // Without a connection that is what there is to say.
         return to is JID somebody &&
-               _client is { IsConnected: true } &&
-               _roomsToReturnTo.IsOutside(somebody)
-                   ? somebody.Bare
+               _client is { IsConnected: true }
+                   ? _roomsToReturnTo.OutsideOf(somebody)
                    : null;
 
     }
@@ -2407,7 +2410,7 @@ class Program
     private static async Task ProcessPartCommandAsync(String args)
     {
 
-        // One we have not got back into yet.
+        // One we have not got back into yet, or were thrown out of.
         if (_client?.CurrentChatPartner is JID partner && _roomsToReturnTo.IsOutside(partner))
         {
 
@@ -2429,7 +2432,20 @@ class Program
             return;
         }
 
-        await _client!.LeaveRoomAsync(room.Address, args.Length > 0 ? args : null);
+        // Before it is asked for and not after: the answer may be quicker, and
+        // whoever is still noted then was thrown out.
+        _roomsToReturnTo.Forget(room.Address);
+
+        try
+        {
+            await _client!.LeaveRoomAsync(room.Address, args.Length > 0 ? args : null);
+        }
+        catch
+        {
+            NoteRoom(room);
+            throw;
+        }
+
         await _client.SetChatPartnerAsync(null);
 
         Console.WriteLine($"  Left {GetShortJid(room.Address)}");
@@ -2882,7 +2898,7 @@ class Program
     private static void HandleRoomDestroyed(MucRoomDestroyed Destroyed)
     {
 
-        _roomsToReturnTo.Forget(Destroyed.Room);
+        _roomsToReturnTo.PutOut(Destroyed.Room, $"{Destroyed.Room.Bare} has been taken down");
 
         using var scope = Output();
 
@@ -2952,7 +2968,7 @@ class Program
         var outside  = _roomsToReturnTo.Outside;
 
         foreach (var visit in outside)
-            Console.WriteLine($"{visit.Room}  as '{visit.Nick}'  (not back in yet)");
+            Console.WriteLine($"{visit.Room}  as '{visit.Nick}'  ({(visit.PutOut is null ? "not back in yet" : "not in it any more")})");
 
         if (rooms is null || rooms.Count == 0)
         {
@@ -4642,6 +4658,8 @@ class Program
     private static void HandleRoomLeft(MucRoom room, MucUserInfo? why)
     {
 
+        var putOut = false;
+
         // Shut down is not thrown out: a server says so to everybody before it
         // is started anew. Usually the connection goes with it - and where it
         // does not, only the rooms are away for a moment.
@@ -4651,18 +4669,25 @@ class Program
             _ = _roomsToReturnTo.ReturnAsync(room.Address, Later: true, _thisConnection);
         }
 
+        // Not by our own doing, or /part would have forgotten the room. Whatever
+        // the numbers say: the next line would go to a room we are not in.
         else
-            _roomsToReturnTo.Forget(room.Address);
+            putOut = _roomsToReturnTo.PutOut(room.Address,
+                                             "this console was " +
+                                             (why?.Has(MucStatus.Banned) == true ? "banned from"   :
+                                              why?.Has(MucStatus.Kicked) == true ? "kicked out of" :
+                                                                                   "removed from") +
+                                             $" {room.Address}");
 
         using var scope = Output();
 
         var what = why switch {
-            null                                     => "left",
+            null                                     => putOut ? "removed from" : "left",
             _ when why.Has(MucStatus.Banned)         => "banned from",
             _ when why.Has(MucStatus.Kicked)         => "kicked out of",
             _ when why.Has(MucStatus.MembersOnly)    => "removed from (members only now)",
             _ when why.Has(MucStatus.Shutdown)       => "removed from (the service is shutting down)",
-            _                                        => "left"
+            _                                        => putOut ? "removed from" : "left"
         };
 
         Console.ForegroundColor = what == "left" ? ConsoleColor.DarkGray : ConsoleColor.DarkYellow;

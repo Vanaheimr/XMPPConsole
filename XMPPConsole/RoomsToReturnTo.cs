@@ -60,10 +60,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// </summary>
         /// <param name="Encrypted">Whether what was said there went out encrypted.</param>
         /// <param name="Since">Since when we are not in there any more.</param>
+        /// <param name="PutOut">What put us out for good, as a sentence - or null when there is a way back.</param>
         public sealed record Visit(JID        Room,
                                    String     Nick,
                                    Boolean    Encrypted   = false,
-                                   DateTime?  Since       = null);
+                                   DateTime?  Since       = null,
+                                   String?    PutOut      = null);
 
         /// <summary>
         /// What came of an attempt.
@@ -86,7 +88,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         #endregion
 
-        #region Entered(Room, Nick, Encrypted = false) / Lost(Room, When) / Forget(Room)
+        #region Entered(Room, Nick, Encrypted = false) / Lost(Room, When) / PutOut(Room, What) / Forget(Room)
 
         /// <summary>
         /// We are in this room, under this name.
@@ -108,7 +110,32 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         }
 
         /// <summary>
-        /// Left, thrown out, or gone: nothing to go back to.
+        /// We were thrown out, or the room is gone. Nobody goes back there by
+        /// themselves, but it is still where the next line would go - so it is
+        /// kept, until somebody enters it again or gives it up.
+        /// </summary>
+        /// <param name="What">What happened, as a sentence without its full stop.</param>
+        /// <remarks>
+        /// Of a room that was left on purpose nothing is known here any more, and
+        /// nothing is noted: leaving it looks the same from the room.
+        /// </remarks>
+        /// <returns>Whether it was one of the rooms, so that nobody meant to leave it.</returns>
+        public Boolean PutOut(JID Room, String What)
+        {
+            lock (sync)
+            {
+
+                if (!visits.TryGetValue(Room.Bare, out var visit))
+                    return false;
+
+                visits[Room.Bare] = visit with { PutOut = What };
+                return true;
+
+            }
+        }
+
+        /// <summary>
+        /// Left, or given up: nothing to go back to.
         /// </summary>
         /// <returns>Whether it was one of the rooms.</returns>
         public Boolean Forget(JID Room)
@@ -119,10 +146,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         #endregion
 
-        #region Outside
+        #region Outside / OutsideOf(Room) / IsOutside(Room)
 
         /// <summary>
-        /// The rooms we belong in and are not in.
+        /// The rooms we did not leave and are not in, those we were thrown out of
+        /// among them.
         /// </summary>
         public IReadOnlyList<Visit> Outside
         {
@@ -140,23 +168,30 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         }
 
         /// <summary>
-        /// Whether we belong in this room and are not in it. What is said to it
-        /// now, or to somebody in it, would not get there.
+        /// This room, when we did not leave it and are not in it. What is said to
+        /// it now, or to somebody in it, would not get there.
+        /// </summary>
+        public Visit? OutsideOf(JID Room)
+            => Outside.FirstOrDefault(visit => visit.Room == Room.Bare);
+
+        /// <summary>
+        /// Whether we did not leave this room and are not in it.
         /// </summary>
         public Boolean IsOutside(JID Room)
-            => Outside.Any(visit => visit.Room == Room.Bare);
+            => OutsideOf(Room) is not null;
 
         #endregion
 
         #region ReturnAsync(CancellationToken) / ReturnAsync(Room, Later, CancellationToken)
 
         /// <summary>
-        /// Goes back into every room we belong in and are not in. After a stream
-        /// that was taken up again that is none.
+        /// Goes back into every room we are not in and were not thrown out of.
+        /// After a stream that was taken up again that is none.
         /// </summary>
         /// <param name="CancellationToken">Ends with the connection.</param>
         public Task ReturnAsync(CancellationToken CancellationToken)
-            => Task.WhenAll(Outside.Select(visit => ReturnAsync(visit.Room, false, CancellationToken)));
+            => Task.WhenAll(Outside.Where (visit => visit.PutOut is null).
+                                    Select(visit => ReturnAsync(visit.Room, false, CancellationToken)));
 
         /// <summary>
         /// Goes back into this room.
@@ -205,7 +240,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                     lock (sync)
                         visit = visits.GetValueOrDefault(Room);
 
-                    if (visit is null || IsInside(Room))
+                    if (visit is null || visit.PutOut is not null || IsInside(Room))
                         return;
 
                     var answer = await Enter(visit, CancellationToken);
