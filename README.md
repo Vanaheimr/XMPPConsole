@@ -976,9 +976,18 @@ XMPPConsole/                             the console application
 ├── XMPPConsole.csproj
 ├── Program.cs                           command line, dispatch, presentation
 ├── EndpointPolicy.cs                    which endpoints are opened at all
-├── OmemoStorePath.cs                    where the OMEMO identity is kept, and by whom
+├── ConnectionNotes.cs                   what is said about a connection that comes and goes
+├── RoomsToReturnTo.cs                   rooms to go back into, and rooms we were put out of
 ├── EncryptedRoomLines.cs                our own encrypted lines, back from a room
-├── ChatLogs/                            conversations as text, shared files
+├── OmemoStorePath.cs                    where the OMEMO identity is kept, and by whom
+├── ChatLogs/
+│   ├── ChatLogPaths.cs                  a JID as a directory name
+│   ├── ChatLogWriter.cs                 one event, one line
+│   ├── ChatLogNotes.cs                  what stands in brackets behind a line
+│   ├── RoomEchoes.cs                    said in a room, and not back from it yet
+│   ├── RoomLinesSeen.cs                 what a room repeats is no news
+│   ├── MediaLinks.cs                    which links are a shared file
+│   └── MediaStore.cs                    fetches those, and refuses most other things
 └── ConsoleUI/
     ├── ConsoleOutput.cs                 one lock, one line, one output
     ├── ConsoleOutputLoggerProvider.cs   the log through the same door
@@ -987,6 +996,8 @@ XMPPConsole/                             the console application
 
 XMPPConsole.Tests/                       see Tests, below
 
+AGENTS.md                                what to keep in mind when changing any of this
+docs/grok-review.md                      a security review, and what became of it
 docs/STANDARDS.md                        catalogue of relevant RFCs and XEPs
 ```
 
@@ -1022,35 +1033,35 @@ The namespace of this application is `org.GraphDefined.Vanaheimr.XMPPConsole`
 dotnet test XMPPConsole.Tests/XMPPConsole.Tests.csproj
 ```
 
-Eighty-three tests, most of them on things that can be got wrong invisibly.
+Most of them are about things that can be got wrong invisibly. How many there are
+stands at the top of this file and in the two workflows, and nowhere else: a
+number for every group stood here too, and went on saying eighty-three long after
+there were more.
 
-Seventeen ask whether the input line survives an output that comes unasked — a log
-line written past the prompt looks fine in isolation and only shows up while
-somebody is typing, to the one person it happened to.
+| Tests | What they ask |
+|---|---|
+| `ConsoleOutputTests`, `LineEditorTests` | Does the input line survive an output that comes unasked? A log line written past the prompt looks fine in isolation and only shows up while somebody is typing, to the one person it happened to |
+| `DisplayTextTests` | Can a stranger's text pass for somebody else's line? |
+| `ChatLogTests`, `ChatLogNotesTests` | What does a JID become as a directory name, and can an id chosen by whoever sent it say more than that it is one? The input comes from strangers, a resource called `..\..\Windows` among them |
+| `MediaLinkTests`, `MediaStoreTests` | Which link inside a sentence is a shared file, and how long may a stranger's file keep a download open? |
+| `EndpointPolicyTests` | Which endpoints are opened at all? `ws://` is refused unless `--insecure` says otherwise, which is one comparison and exactly the kind of thing that stays silently correct until the day it is silently not |
+| `OmemoStorePathTests` | Where does the OMEMO identity lie, is an existing one never overwritten, and do two consoles never share one? |
+| `EncryptedRoomLinesTests` | What is a line that comes back unreadable from a room, and what only the taking back of one? |
+| `ConnectionNotesTests` | What is said about a connection that comes and goes, and does a long outage leave the log readable? |
+| `RoomsToReturnToTests` | Which rooms does the console go back into after an outage, how often does it ask, and what of the history is only a repetition? |
+| `ConsoleSessionTests` | All of it together, as below |
 
-Fifteen are about the chat log and what it fetches, and there the invisible
-part is that the input comes from strangers. A JID becomes a directory name, a
-message becomes a download: the tests are accordingly about a resource called
-`..\..\Windows` and about a link inside a sentence.
-
-Eight ask which endpoints this client will open at all — `ws://` is
-refused unless `--insecure` says otherwise, which is one comparison and exactly
-the kind of thing that stays silently correct until the day it is silently not.
-
-Sixteen ask whether a stranger's text can pass for somebody else's line, and six
-where the OMEMO identity lies, that an existing one is never overwritten and that
-two consoles never share one. Three are about telling a retraction that comes
-back from a room unreadable from a line that does.
-
-The last eighteen start the console as the program it is, against the `XMPPServer` that
-comes with Ratatoskr, type into it and read what it shows: who spoke in a room,
-what a line without a connection costs, what the log holds, what was sent
-encrypted while nobody was there, what the exit code says. Most of them were a
-mistake found by using it.
+`ConsoleSessionTests` starts the console as the program it is, against the
+`XMPPServer` that comes with Ratatoskr, types into it and reads what it shows: who
+spoke in a room, what a line without a connection costs, what the log holds, what
+was sent encrypted while nobody was there, whether anything is said to a room one
+is not in, what the exit code says. Most of them were a mistake found by using it.
+That server has no room service, so the rooms in these tests are played by the
+test: how a real one behaves is not checked here.
 
 NUnit, in the same versions as the other Vanaheimr suites.
 
-All eighty-three run on Windows and on Debian 13, and that is not symmetry for
+All of them run on Windows and on Debian 13, and that is not symmetry for
 its own sake: what a stranger's name becomes as a *file* name is a platform's
 answer. `..\..\Windows` is one segment on Linux and three on Windows, and `NUL`
 is a device on one and an ordinary name on the other. Checked on one platform,
