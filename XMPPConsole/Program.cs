@@ -71,6 +71,11 @@ class Program
     /// </summary>
     private static int _exitCode;
 
+    /// <summary>
+    /// What is said about the connection. There before the first word about it.
+    /// </summary>
+    private static ConnectionNotes? _connectionNotes;
+
     private static bool _showRawXml;
     private static volatile bool _running = true;
 
@@ -210,7 +215,7 @@ class Program
         if (options is null)
             return _exitCode;
 
-        var (jid, password, wsUri1, verbose, chatLogs, storeChatMedia, _, sasl, trustAnnouncement) = options.Value;
+        var (jid, password, wsUri1, verbose, chatLogs, storeChatMedia, _, sasl, trustAnnouncement, keepReconnecting) = options.Value;
         URL? wsUri = wsUri1.IsNotNullOrEmpty() ? URL.Parse(wsUri1) : null;
 
         if (string.IsNullOrEmpty(jid) || string.IsNullOrEmpty(password))
@@ -291,6 +296,13 @@ class Program
             // afterwards and logs a warning on every one it lets through.
             if (trustAnnouncement)
                 _client.Connection.RefuseOnAnnouncementMismatch = false;
+
+            // Only for a connection that stood. The first one keeps its five
+            // attempts: a wrong address does not get right by being asked again.
+            _client.Connection.KeepReconnecting = keepReconnecting;
+
+            _connectionNotes = new ConnectionNotes(_client.Connection.MaxReconnectAttempts,
+                                                   keepReconnecting);
 
             WireUpUserInterface(_client);
 
@@ -382,6 +394,7 @@ class Program
 
             _omemoClaim?.Dispose();
 
+            LogConnection(_connectionNotes?.CalledOff());
             LogWhatNeverCameBack();
         }
 
@@ -446,24 +459,15 @@ class Program
         client.OnStateChanged += (timestamp, sender, oldState, newState, ct) =>
         {
 
-            switch (newState)
-            {
-                case ConnectionState.Reconnecting:
-                    WriteSystemMessage("🔄 Connection lost, trying to reconnect...");
-                    break;
-                case ConnectionState.Connected when oldState == ConnectionState.Reconnecting:
-                    WriteSystemMessage("✅ Reconnect succeeded!");
-                    break;
-                case ConnectionState.Disconnected when oldState == ConnectionState.Reconnecting:
-                    WriteWarning("❌ Reconnect failed");
-                    break;
-            }
+            var (onScreen, inTheLog) = _connectionNotes!.Changed(oldState, newState, DateTime.Now);
 
-            // Every change, not only the three worth a line on screen. A gap in
-            // a chat log is a question later - was nothing said, or was nobody
-            // connected? - and this is the only place that answers it.
-            _chatLog?.System(DateTime.Now, $"connection: {oldState} -> {newState}");
+            if (onScreen is not null)
+                WriteSystemMessage(onScreen);
 
+            // More than what is worth a line on screen. A gap in a chat log is
+            // a question later - was nothing said, or was nobody connected? -
+            // and this is the only place that answers it.
+            LogConnection(inTheLog);
 
             return Task.CompletedTask;
 
@@ -776,7 +780,7 @@ class Program
 
     private static (string jid, string password, string? wsUri, bool verbose,
                     string? chatLogs, bool storeChatMedia, bool insecure,
-                    string sasl, bool trustAnnouncement)? ParseArguments(string[] args)
+                    string sasl, bool trustAnnouncement, bool keepReconnecting)? ParseArguments(string[] args)
     {
 
         string? jid = null;
@@ -828,6 +832,10 @@ class Program
         // warning.
         var trustAnnouncement = false;
 
+        // Off, because somebody sits in front of a console and is told when it
+        // gives up. Left running by itself it has nobody to tell.
+        var keepReconnecting = false;
+
         for (int i = 0; i < args.Length; i++)
         {
 
@@ -867,6 +875,9 @@ class Program
                     break;
                 case "--trust-announcement":
                     trustAnnouncement = true;
+                    break;
+                case "--keep-reconnecting":
+                    keepReconnecting = true;
                     break;
                 case "--sasl" when inlineValue is not null || i + 1 < args.Length:
                     sasl = inlineValue ?? args[++i];
@@ -929,7 +940,7 @@ class Program
                               "whoever sits on the way decides which SASL mechanism is on offer.");
         }
 
-        return (jid, password, wsUri, verbose, chatLogs, storeChatMedia, insecure, sasl, trustAnnouncement);
+        return (jid, password, wsUri, verbose, chatLogs, storeChatMedia, insecure, sasl, trustAnnouncement, keepReconnecting);
 
     }
 
@@ -1520,6 +1531,7 @@ class Program
             case "/disconnect":
                 Console.WriteLine("[*] Disconnecting...");
                 await client.DisconnectAsync();
+                LogConnection(_connectionNotes?.CalledOff());
                 Console.WriteLine("[+] Disconnected");
                 break;
 
@@ -4126,6 +4138,7 @@ class Program
         Console.WriteLine($"Carbons: {(client.CarbonsEnabled ? "enabled" : "disabled")}");
         Console.WriteLine($"Stream Mgmt: {(client.StreamManagement?.IsEnabled == true ? "enabled" : "disabled")}");
         Console.WriteLine($"Keepalive: {(client.KeepaliveEnabled ? $"every {client.KeepaliveInterval.TotalSeconds}s" : "disabled")}");
+        Console.WriteLine($"Reconnect: {(client.Connection.KeepReconnecting ? "until it is back" : $"up to {client.Connection.MaxReconnectAttempts} attempts")}");
         Console.WriteLine($"Transport: WebSocket (RFC 7395) - {client.WebSocketUri}");
 
     }
@@ -4766,8 +4779,16 @@ class Program
 
     }
 
+    private static void LogConnection(String? Text)
+    {
+        if (Text is not null)
+            _chatLog?.System(DateTime.Now, Text);
+    }
+
     private static void HandleError(string error)
     {
+
+        LogConnection(_connectionNotes?.Failed(error));
 
         using var scope = Output();
         Console.ForegroundColor = ConsoleColor.Red;
@@ -5031,6 +5052,12 @@ Options:
                           tells the two apart - so this is for whoever has
                           established which. The login is still not counted as
                           verified and every one is logged as a warning.
+      --keep-reconnecting
+                          a connection that is lost is tried for until it is
+                          back, at most half a minute apart, and not only five
+                          times. For a console that is left running by itself.
+                          The first connection keeps its five attempts, and so
+                          does /reconnect.
   -v, --verbose           verbose logging (trace level)
       --chatlogs <dir>    keep the conversations as text under
                           <dir>/<jid>/<jid>_yyyyMM.log, presence included

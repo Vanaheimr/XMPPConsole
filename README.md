@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **101 of
-101, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **111 of
+111, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -256,6 +256,7 @@ The built executable is `XMPPConsole` and takes the same options:
 | `--insecure` | Allow a `ws://` endpoint anyway |
 | `--sasl <mechanism>` | The weakest SASL mechanism still accepted. Default `SCRAM-SHA-256` |
 | `--trust-announcement` | Carry on when the server signs a different mechanism list than the one that arrived (XEP-0474). Either a man in the middle or a server on a later revision of an experimental XEP — for whoever has established which |
+| `--keep-reconnecting` | A connection that is lost is tried for until it is back, and not only five times, see [below](#when-the-connection-is-lost) |
 | `-v`, `--verbose` | Verbose logging (trace level — shows every stanza) |
 | `--chatlogs <dir>` | Keep the conversations as text, see [below](#chat-logs) |
 | `--storeChatMedia` | Fetch the files that were shared. Needs `--chatlogs` |
@@ -344,7 +345,10 @@ it is.
 Presence changes are kept with their status text, and so is the session itself
 (connecting, losing the connection, contact requests), because a gap in a log
 is otherwise an unanswerable question later: was nothing said, or was nobody
-connected?
+connected? With `--keep-reconnecting` a long outage is not written down attempt by
+attempt: after the fifth it says that it goes on, then only a reason that is
+another one than before, and finally the connection, with the time since when it
+was away.
 
 A message may contain line breaks and a log line may not, so they are written
 as `\n` and a backslash as `\\`. That keeps every event greppable as one line
@@ -755,10 +759,30 @@ fallback port is ejabberd's default; Prosody usually wants
 
 `ConnectAsync` **throws** when the setup fails, and every reading step of the
 negotiation has a 10 second deadline — the one case an error does not cover is
-a far side that accepts the connection and then keeps quiet. After the
-connection is up, a break is answered with automatic reconnection: exponential
-backoff from 1 second up to 30, at most 5 attempts. The resource is
+a far side that accepts the connection and then keeps quiet. The resource is
 `console-<pid>` unless the server is left to choose.
+
+### When the connection is lost
+
+A break is answered with automatic reconnection: exponential backoff from 1
+second up to 30, at most 5 attempts. That lasts between half a minute and a whole
+one, and then the console says that it has given up, and `/reconnect` tries again.
+Somebody sitting in front of it can do that. A console left running by itself, in
+a `tmux` for instance, stays signed out for good, because a server took a few
+minutes to restart.
+
+`--keep-reconnecting` goes on until the server is back, one attempt every 30
+seconds at the end. `/who` says which of the two it is.
+
+- **The first connection keeps its five attempts**, and the program ends when they
+  are used up. A wrong address does not get right by being asked again.
+- **So does `/reconnect`.** Typed while the console is still trying by itself, it
+  takes the place of that, and after five attempts it is over.
+- **A refused login ends it**, with the option as well as without. Only a server
+  that says it cannot check the login *right now* is asked again.
+- The rooms are only still there if the server takes the old stream up again
+  (XEP-0198), which it does for some minutes at most. After that they have to be
+  entered again with `/join`.
 
 ### Why `ws://` is refused
 

@@ -115,21 +115,23 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         /// One started before, whose directory this one works in as well - and
         /// which has to be disposed of after it.
         /// </param>
-        public static ConsoleProcess StartFor(XMPPServer Server, String Account, ConsoleProcess? Beside = null)
+        /// <param name="Options">Further options of the command line.</param>
+        public static ConsoleProcess StartFor(XMPPServer Server, String Account, ConsoleProcess? Beside = null, params String[] Options)
 
             => new (["-j", $"{Account}@{Server.Domain}",
                      "-p", "pw",
                      "-w", Server.Uri.ToString(),
-                     "--insecure"],
+                     "--insecure",
+                     .. Options],
                     Beside);
 
         /// <summary>
         /// Starts it for this account and waits until it takes commands.
         /// </summary>
-        public static async Task<ConsoleProcess> LoggedInAsync(XMPPServer Server, String Account, ConsoleProcess? Beside = null)
+        public static async Task<ConsoleProcess> LoggedInAsync(XMPPServer Server, String Account, ConsoleProcess? Beside = null, params String[] Options)
         {
 
-            var console = StartFor(Server, Account, Beside);
+            var console = StartFor(Server, Account, Beside, Options);
 
             await console.ShowsAsync("Carbons (XEP-0280) with spoofing protection");
 
@@ -187,7 +189,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
         /// Waits until this has been written.
         /// </summary>
         /// <param name="From">Where to begin looking.</param>
-        public async Task ShowsAsync(String Text, Int32 From = 0)
+        /// <param name="Within">How long it may take, where that is longer than usual.</param>
+        public async Task ShowsAsync(String Text, Int32 From = 0, TimeSpan? Within = null)
         {
 
             var watch = Stopwatch.StartNew();
@@ -195,7 +198,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             while (Shown.IndexOf(Text, From, StringComparison.Ordinal) < 0)
             {
 
-                if (watch.Elapsed > Patience || process.HasExited)
+                if (watch.Elapsed > (Within ?? Patience) || process.HasExited)
                 {
 
                     // What came with the last breath is still on its way.

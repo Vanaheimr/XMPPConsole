@@ -298,6 +298,97 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region AnOutage_IsSaidToBeOver()
+
+        /// <summary>
+        /// A connection that was lost and is back says both.
+        /// </summary>
+        /// <remarks>
+        /// The second half was never shown: it waited for a step from trying to
+        /// being connected, and there is always one in between.
+        /// </remarks>
+        [Test]
+        public async Task AnOutage_IsSaidToBeOver()
+        {
+
+            await using var console = await AliceAsync();
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync("Connection lost, trying to reconnect...");
+            await console.ShowsAsync("Reconnect succeeded!");
+            await console.TypeAsync ("/who", "Status: Connected");
+
+        }
+
+        #endregion
+
+        #region AnOutageLongerThanTheAttempts_IsWaitedOutWhenAskedFor()
+
+        /// <summary>
+        /// After five attempts the console gives up and says so - and with
+        /// --keep-reconnecting it goes on.
+        /// </summary>
+        /// <remarks>
+        /// Both at once, because the five attempts take half a minute: they are
+        /// 1, 2, 4, 8 and 16 seconds apart. The sixth would take another half,
+        /// so what is waited for is that it is coming. That it leads somewhere
+        /// is shown by Ratatoskr, where the waiting can be made shorter.
+        /// </remarks>
+        [Test]
+        public async Task AnOutageLongerThanTheAttempts_IsWaitedOutWhenAskedFor()
+        {
+
+            // Otherwise the old stream would be taken up again, past the
+            // binding that is about to be refused.
+            server.OfferStreamManagement  = false;
+            server.OfferBind2             = false;
+
+            await using var gives  = await ConsoleProcess.LoggedInAsync(server, "alice");
+            await using var keeps  = await ConsoleProcess.LoggedInAsync(server, "bob", null, "--keep-reconnecting");
+
+            await gives.TypeAsync("/who", "Reconnect: up to 5 attempts");
+            await keeps.TypeAsync("/who", "Reconnect: until it is back");
+
+            // A server that is there and lets nobody in.
+            server.FailBind = true;
+            server.KillAllSessions();
+
+            var within = TimeSpan.FromSeconds(75);
+
+            await Task.WhenAll(
+                      gives.ShowsAsync("Given up after 5 attempts, /reconnect tries again", Within: within),
+                      keeps.ShowsAsync("Reconnect attempt 6 in",                            Within: within)
+                  );
+
+            await keeps.TypeAsync("/who",        "Status: Reconnecting");
+            await keeps.TypeAsync("/disconnect", "[+] Disconnected");
+            await gives.TypeAsync("/who",        "Status: Disconnected");
+
+            // And by hand it goes on from there.
+            server.FailBind = false;
+
+            await gives.TypeAsync("/reconnect", "Reconnect succeeded!");
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(gives.Shown, Does.Not.Contain("Reconnect attempt 6"));
+                Assert.That(keeps.Shown, Does.Not.Contain("Given up"));
+
+                Assert.That(keeps.LogOf("_session"),
+                            Has.One.Contains("connection: still away after 5 attempts"));
+
+                // Calling it off is nothing that failed.
+                Assert.That(keeps.LogOf("_session").Last(),
+                            Does.EndWith("connection: Reconnecting -> Disconnected"));
+
+            });
+
+        }
+
+        #endregion
+
         #region Accept_WithoutAnAddress_TakesTheFirst(Command, Answer)
 
         /// <summary>
