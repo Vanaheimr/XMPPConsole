@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **83 of
-83, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **98 of
+98, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -308,10 +308,12 @@ One directory per conversation, one file per month, one line per event:
 # <date time>  <marker>  <who>  <what>
 # markers: '<' received, '>' sent, '*' presence, '#' session, '@' file
 # a line break inside a message is written as \n, a backslash as \\
-2026-08-15 13:42:07  <  ahzf@example.org  Hi 4!
-2026-08-15 13:42:11  >  me  Hallo\nzurück
+# in brackets: 'id' is what answers and retractions name, 'sent as' what corrections name
+2026-08-15 13:42:07  <  ahzf@example.org  Hi 4!  [id msg-17]
+2026-08-15 13:42:11  >  me  Hallo\nzurück  [id msg-3]
 2026-08-15 13:42:34  *  ahzf@example.org  available  (back at four)
-2026-08-15 13:43:02  <  ahzf@example.org  Hi 5!  [corrects msg-17]
+2026-08-15 13:43:02  <  ahzf@example.org  Hi 5!  [id msg-18, corrects msg-17]
+2026-08-15 13:43:40  <  ahzf@example.org  took back msg-17  [retraction]
 ```
 
 Both directions land in the file named after the **far end**, carbons from
@@ -321,11 +323,23 @@ the name of whoever spoke stands behind its address
 word and an encrypted line say so in brackets at the end — and an **encrypted
 conversation lies here in the clear**, which is what keeping it as text means.
 
+**Every line carries its id**, so that what an answer, a correction or a
+retraction names can be found: `grep '\[id msg-17'` shows the line itself and not
+what refers to it. In a room there are two of them,
+`[id room-7, sent as msg-17]` — answers and retractions name the one the room
+gave the line, corrections the one it was sent under. A line without any says
+`[no id]`, and a retraction has none, because nothing ever refers to one. The id
+is chosen by whoever sends the message, so one that could be mistaken for more
+than an id stands in quotation marks.
+
 What is said in a room stands here when the room hands it back, which is when it
 was said for everybody else too — once, and as `me`. A line the room never hands
 back, because it refused it or because the session ended first, is written down at
-the end with `[not confirmed by the room]`. When somebody takes something back,
-that is a line of its own; the one taken back stays where it is.
+the end with `[not confirmed by the room]`. An encrypted line comes back
+unreadable, and is noticed only by the name the room gives it. Where a room gives
+none, it is written down after ten seconds, with `sent as` alone. When somebody
+takes something back, that is a line of its own; the one taken back stays where
+it is.
 
 Presence changes are kept with their status text, and so is the session itself
 (connecting, losing the connection, contact requests), because a gap in a log

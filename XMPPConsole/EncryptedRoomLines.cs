@@ -19,12 +19,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 {
 
     /// <summary>
-    /// Which of our own encrypted stanzas coming back out of a room are lines,
-    /// and which are only the taking back of one.
+    /// What we encrypted for a room and what comes back out of it: which of it
+    /// is a line, what the room calls it, and which is only the taking back of
+    /// one.
     /// </summary>
     /// <param name="IsALine">
     /// Told the room and the name the room gave it, for every line - and never
     /// for a retraction.
+    /// </param>
+    /// <param name="Patience">
+    /// How long a line waits for its name before it is written down without.
     /// </param>
     /// <remarks>
     /// What we encrypted for a room we cannot read ourselves, so what comes
@@ -32,17 +36,24 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
     /// a retraction became the last thing said there, and the next /unsay took
     /// back the taking back.
     ///
-    /// The id of a retraction is known once the sending has returned, and by
-    /// then the room may have answered already. What comes back in between is
+    /// The id of something is known once the sending has returned, and by then
+    /// the room may have answered already. What comes back in between is
     /// therefore put aside until it is known which it was.
+    ///
+    /// <b>Not every room gives names</b>, and one that gives none is never heard
+    /// of here at all. Hence the patience: waiting for the end of the session
+    /// would cost the log every line said there, should there be no orderly end.
     /// </remarks>
-    public sealed class EncryptedRoomLines(Action<String, String> IsALine)
+    public sealed class EncryptedRoomLines(Action<String, String>  IsALine,
+                                           TimeSpan?               Patience = null)
     {
 
         #region Data
 
+        private readonly TimeSpan                                            patience     = Patience ?? TimeSpan.FromSeconds(10);
         private readonly Lock                                                sync         = new();
         private readonly HashSet<String>                                     retractions  = [];
+        private readonly List<(String SentAs, Action<String, String?> WriteDown)>  nameless = [];
         private readonly List<(String Room, String SentAs, String Named)>    putAside     = [];
         private          Int32                                               underWay;
 
@@ -63,10 +74,42 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                 if (underWay > 0)
                     putAside.Add((Room, SentAs, Named));
 
-                else if (!retractions.Remove(SentAs))
-                    IsALine(Room, Named);
+                else
+                    Settle(Room, SentAs, Named);
 
             }
+        }
+
+        #endregion
+
+        #region SayAsync    (Send, IdOf, WriteDown)
+
+        /// <summary>
+        /// Sends a line, and has it written down once the room has named it.
+        /// </summary>
+        /// <param name="IdOf">The id it went out under, or null when it did not go.</param>
+        /// <param name="WriteDown">
+        /// Told the id it went out under and the name the room gave it - or null
+        /// when none came. Called once for a line that went, and never for one
+        /// that did not.
+        /// </param>
+        public async Task<T> SayAsync<T>(Func<Task<T>>             Send,
+                                         Func<T, String?>          IdOf,
+                                         Action<String, String?>   WriteDown)
+        {
+
+            String? sentAs = null;
+
+            var sent = await SendAsync(Send, IdOf, id => {
+                                 sentAs = id;
+                                 nameless.Add((id, WriteDown));
+                             });
+
+            if (sentAs is not null)
+                _ = GiveUpOnAsync(sentAs);
+
+            return sent;
+
         }
 
         #endregion
@@ -77,7 +120,36 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// Sends a retraction, and knows it again when it comes back.
         /// </summary>
         /// <param name="IdOf">The id it went out under, or null when it did not go.</param>
-        public async Task<T> RetractAsync<T>(Func<Task<T>> Send, Func<T, String?> IdOf)
+        public Task<T> RetractAsync<T>(Func<Task<T>> Send, Func<T, String?> IdOf)
+            => SendAsync(Send, IdOf, id => retractions.Add(id));
+
+        #endregion
+
+        #region WriteDownTheRest()
+
+        /// <summary>
+        /// At the end of the session: what is still waiting for its name gets
+        /// none any more.
+        /// </summary>
+        public void WriteDownTheRest()
+        {
+            lock (sync)
+            {
+
+                foreach (var (sentAs, writeDown) in nameless)
+                    writeDown(sentAs, null);
+
+                nameless.Clear();
+
+            }
+        }
+
+        #endregion
+
+
+        #region (private) SendAsync(Send, IdOf, Went)
+
+        private async Task<T> SendAsync<T>(Func<Task<T>> Send, Func<T, String?> IdOf, Action<String> Went)
         {
 
             lock (sync)
@@ -97,14 +169,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                 {
 
                     if (id is not null)
-                        retractions.Add(id);
+                        Went(id);
 
                     if (--underWay == 0)
                     {
 
                         foreach (var (room, sentAs, named) in putAside)
-                            if (!retractions.Remove(sentAs))
-                                IsALine(room, named);
+                            Settle(room, sentAs, named);
 
                         putAside.Clear();
 
@@ -112,6 +183,51 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
                 }
             }
+
+        }
+
+        #endregion
+
+        #region (private) Settle(Room, SentAs, Named)
+
+        private void Settle(String Room, String SentAs, String Named)
+        {
+
+            if (retractions.Remove(SentAs))
+                return;
+
+            TakeNameless(SentAs)?.Invoke(SentAs, Named);
+
+            IsALine(Room, Named);
+
+        }
+
+        #endregion
+
+        #region (private) GiveUpOnAsync(SentAs) / TakeNameless(SentAs)
+
+        private async Task GiveUpOnAsync(String SentAs)
+        {
+
+            await Task.Delay(patience);
+
+            lock (sync)
+                TakeNameless(SentAs)?.Invoke(SentAs, null);
+
+        }
+
+        private Action<String, String?>? TakeNameless(String SentAs)
+        {
+
+            var index = nameless.FindIndex(line => line.SentAs == SentAs);
+
+            if (index < 0)
+                return null;
+
+            var writeDown = nameless[index].WriteDown;
+            nameless.RemoveAt(index);
+
+            return writeDown;
 
         }
 

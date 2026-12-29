@@ -42,12 +42,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
         /// <summary>
         /// A line on its way through a room.
         /// </summary>
-        public sealed class Line(String Room, String Text, String? Note)
+        public sealed class Line(String Room, String Text, String? Note, Boolean IsFile)
         {
-            public String    Room  { get; } = Room;
-            public String    Text  { get; } = Text;
-            public String?   Note  { get; } = Note;
-            public DateTime  When  { get; } = DateTime.Now;
+            public String    Room    { get; } = Room;
+            public String    Text    { get; } = Text;
+            public String?   Note    { get; } = Note;
+            public Boolean   IsFile  { get; } = IsFile;
+            public DateTime  When    { get; } = DateTime.Now;
+
+            /// <summary>
+            /// The id it went out under, once that is known.
+            /// </summary>
+            public String?   SentAs  { get; set; }
         }
 
         private readonly Lock        sync   = new();
@@ -55,15 +61,19 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
         #endregion
 
-        #region Expect(Room, Text, Note = null)
+        #region Expect(Room, Text, Note = null, IsFile = false)
 
         /// <summary>
         /// To be called <b>before</b> the line is sent.
         /// </summary>
-        public Line Expect(String Room, String Text, String? Note = null)
+        /// <param name="IsFile">
+        /// Whether it is a file, and the text what is to be said about it. What
+        /// comes back then is its address, which only the storage knows yet.
+        /// </param>
+        public Line Expect(String Room, String Text, String? Note = null, Boolean IsFile = false)
         {
 
-            var line = new Line(Room, Text, Note);
+            var line = new Line(Room, Text, Note, IsFile);
 
             lock (sync)
                 lines.Add(line);
@@ -93,23 +103,29 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
         /// <summary>
         /// The room handed out a line under our name.
         /// </summary>
+        /// <param name="Text">What it says - or null for a file.</param>
         /// <returns>
-        /// Whether it was said from here. The same name may be used by another
-        /// device of the same person.
+        /// The line, when it was said from here. The same name may be used by
+        /// another device of the same person.
         /// </returns>
-        public Boolean Arrived(String Room, String Text)
+        public Line? Arrived(String Room, String? Text)
         {
             lock (sync)
             {
 
                 // The oldest, because a room keeps the order.
-                var index = lines.FindIndex(line => line.Room == Room && line.Text == Text);
+                var index = lines.FindIndex(line => line.Room == Room &&
+                                                    (Text is null
+                                                         ? line.IsFile
+                                                         : !line.IsFile && line.Text == Text));
 
                 if (index < 0)
-                    return false;
+                    return null;
 
+                var arrived = lines[index];
                 lines.RemoveAt(index);
-                return true;
+
+                return arrived;
 
             }
         }

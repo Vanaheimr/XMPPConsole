@@ -147,8 +147,9 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
         /// </param>
         /// <param name="Actor">Who said it, as it should appear.</param>
         /// <param name="Note">
-        /// What the line is besides a message: that it is a correction, that it
-        /// came in late, that it arrived by carbon.
+        /// What the line is called and what it is besides a message: that it is a
+        /// correction, that it came in late, that it arrived by carbon - see
+        /// <see cref="ChatLogNotes"/>.
         /// </param>
         public void Message(String   PeerJID,
                             DateTime When,
@@ -166,7 +167,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
                   When,
                   Kind,
                   Actor,
-                  Note is null ? text : $"{text}  [{Note}]");
+                  WithNote(text, Note));
 
         }
 
@@ -219,19 +220,22 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
         #endregion
 
-        #region Media   (PeerJID, When, Text)
+        #region Media   (PeerJID, When, Text, Note = null)
 
         /// <summary>
         /// Records what became of a shared file - stored under this name, or
         /// not fetched and why.
         /// </summary>
-        public void Media(String PeerJID, DateTime When, String Text)
+        /// <param name="Note">
+        /// For a file sent from here, whose only line this is: what it is called.
+        /// </param>
+        public void Media(String PeerJID, DateTime When, String Text, String? Note = null)
 
             => Write(PeerJID,
                      When,
                      ChatLogKind.Media,
                      PeerJID,
-                     Text);
+                     WithNote(Text, Note));
 
         #endregion
 
@@ -315,7 +319,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
         #endregion
 
-        #region (private) Marker(Kind) / Header(...) / Escape(Text)
+        #region (private) WithNote(Text, Note) / Marker(Kind) / Header(...) / Escape(Text)
+
+        private static String WithNote(String Text, String? Note)
+            => String.IsNullOrEmpty(Note) ? Text : $"{Text}  [{Note}]";
+
 
         private static String Marker(ChatLogKind Kind)
 
@@ -333,7 +341,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
             => String.Concat("# XMPPConsole chat log - ", PeerJID, " - ", When.ToString("yyyy-MM"), Environment.NewLine,
                              "# <date time>  <marker>  <who>  <what>", Environment.NewLine,
                              "# markers: '<' received, '>' sent, '*' presence, '#' session, '@' file", Environment.NewLine,
-                             "# a line break inside a message is written as \\n, a backslash as \\\\", Environment.NewLine);
+                             "# a line break inside a message is written as \\n, a backslash as \\\\", Environment.NewLine,
+                             "# in brackets: 'id' is what answers and retractions name, 'sent as' what corrections name", Environment.NewLine);
 
 
         /// <summary>

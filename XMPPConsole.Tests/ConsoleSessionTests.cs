@@ -169,6 +169,37 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region (private) References in the log
+
+        /// <summary>
+        /// Everything that names another line names one that is there, and only
+        /// one.
+        /// </summary>
+        /// <param name="Expected">How many of them there are.</param>
+        private static void EveryReferenceLeadsToALine(String[] Log, Int32 Expected)
+        {
+
+            var references = Log.SelectMany(line => Regex.Matches(line, "(?:took back|corrects|answers) ([^\\s,\\]]+)")).
+                                 Select    (match => match.Groups[1].Value).
+                                 ToArray();
+
+            Assert.That(references, Has.Length.EqualTo(Expected), String.Join('\n', Log));
+
+            foreach (var id in references)
+                Assert.That(Log.Count(line => Regex.IsMatch(line, $"[\\[ ](?:id|sent as) {Regex.Escape(id)}[,\\]]")),
+                            Is.EqualTo(1),
+                            $"The line called '{id}' in:\n{String.Join('\n', Log)}");
+
+        }
+
+        /// <summary>
+        /// The log without the ids, which are different every time.
+        /// </summary>
+        private static String WithoutIds(String Line)
+            => Regex.Replace(Line, "msg-[^\\s,\\]]+", "msg");
+
+        #endregion
+
 
         #region ARoomLine_NamesWhoSaidIt()
 
@@ -206,8 +237,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 Assert.That(console.Shown, Does.Contain($"] {Room}/bob: said to all"));
                 Assert.That(console.Shown, Does.Contain($"] (privately) {Room}/bob: said to one"));
 
-                Assert.That(log, Has.One.EndsWith($"  <  {Room}/bob  said to all"));
-                Assert.That(log, Has.One.EndsWith($"  <  {Room}/bob  said to one  [privately]"));
+                Assert.That(log, Has.One.Match($"  <  {Room}/bob  said to all  \\[sent as [^,]+\\]$"));
+                Assert.That(log, Has.One.Match($"  <  {Room}/bob  said to one  \\[id [^,]+, privately\\]$"));
 
             });
 
@@ -385,13 +416,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             Assert.Multiple(() =>
             {
-                Assert.That(log,   Has.One.Match("  <  bob@localhost  the question"));
-                Assert.That(log,   Has.One.Match("  >  me  the answer  \\[answers .+\\]$"));
-                Assert.That(log,   Has.One.Match("  >  me  a typed line$"));
-                Assert.That(log,   Has.One.Match("  >  me  a corrected line  \\[correction\\]$"));
+                Assert.That(log,   Has.One.Match("  <  bob@localhost  the question  \\[id [^,]+\\]$"));
+                Assert.That(log,   Has.One.Match("  >  me  the answer  \\[id [^,]+, answers [^,]+\\]$"));
+                Assert.That(log,   Has.One.Match("  >  me  a typed line  \\[id [^,]+\\]$"));
+                Assert.That(log,   Has.One.Match("  >  me  a corrected line  \\[id [^,]+, corrects [^,]+\\]$"));
                 Assert.That(log,   Has.One.Match("  >  me  took back .+  \\[retraction\\]$"));
-                Assert.That(room,  Has.One.Match("  >  me  a private word  \\[privately to bob\\]$"));
+                Assert.That(room,  Has.One.Match("  >  me  a private word  \\[id [^,]+, privately to bob\\]$"));
             });
+
+            EveryReferenceLeadsToALine(log, 3);
 
         }
 
@@ -440,14 +473,16 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 await console.ExitsAsync();
 
                 Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ") || line.Contains(Path.GetFileName(file))).
-                                                Select(line => Regex.Replace(line[21..], "corrects msg-[^\\]]+", "corrects msg")),
+                                                Select(line => WithoutIds(line[21..])),
                             Is.EqualTo(new[] {
-                                ">  me  a typed line",
-                                ">  me  the answer  [answers room-q]",
-                                ">  me  a corrected line  [corrects msg]",
-                                $"@  {Room}  sent: {Path.GetFileName(file)}  (4 bytes)",
+                                ">  me  a typed line  [id room-1, sent as msg]",
+                                ">  me  the answer  [id room-2, sent as msg, answers room-q]",
+                                ">  me  a corrected line  [id room-3, sent as msg, corrects msg]",
+                                $"@  {Room}  sent: {Path.GetFileName(file)}  (4 bytes)  [id room-4, sent as msg]",
                                 ">  me  took back room-4  [retraction]"
                             }));
+
+                EveryReferenceLeadsToALine(console.LogOf(Room), 3);
 
             }
             finally
@@ -473,11 +508,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             await EnterRoomAsync(console);
 
-            await console.TypeAsync("into the void", $"Sent to {Room}");
+            await console.TypeAsync("into the void",       $"Sent to {Room}");
+            await console.TypeAsync("/fix into the dark",  $"Corrected in {Room}");
             await console.TypeAsync("/quit");
             await console.ExitsAsync();
 
-            Assert.That(console.LogOf(Room), Has.One.EndsWith("  >  me  into the void  [not confirmed by the room]"));
+            Assert.That(console.LogOf(Room).Select(line => WithoutIds(line[21..])),
+                        Is.EqualTo(new[] {
+                            ">  me  into the void  [sent as msg, not confirmed by the room]",
+                            ">  me  into the dark  [sent as msg, corrects msg, not confirmed by the room]"
+                        }));
+
+            EveryReferenceLeadsToALine(console.LogOf(Room), 1);
 
         }
 
@@ -497,10 +539,14 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             var id = await bob.SendMessageAsync(Alice, "a slip");
             await console.ShowsAsync("a slip");
+            await bob.CorrectLastMessageAsync("a step", Alice);
+            await console.ShowsAsync("a step");
             await bob.RetractMessageAsync(Alice, id);
             await console.ShowsAsync("bob@localhost took back");
 
             await EnterRoomAsync(console);
+            await AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat' id='m'>" +
+                                         $"<body>said there</body><stanza-id xmlns='urn:xmpp:sid:0' by='{Room}' id='room-7'/></message>");
             await AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat' id='r'>" +
                                          $"<body>for clients that do not know this</body>{MessageRetraction.Extras("room-7")}</message>");
             await console.ShowsAsync($"{Room}/bob took back");
@@ -511,8 +557,87 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             Assert.Multiple(() =>
             {
                 Assert.That(console.LogOf("bob@localhost"), Has.One.EndsWith($"  <  bob@localhost  took back {id}  [retraction]"));
+                Assert.That(console.LogOf(Room),            Has.One.EndsWith($"  <  {Room}/bob  said there  [id room-7, sent as m]"));
                 Assert.That(console.LogOf(Room),            Has.One.EndsWith($"  <  {Room}/bob  took back room-7  [retraction]"));
             });
+
+            EveryReferenceLeadsToALine(console.LogOf("bob@localhost"), 2);
+            EveryReferenceLeadsToALine(console.LogOf(Room),            1);
+
+        }
+
+        #endregion
+
+        #region AnIdFromOutside_SaysNothingElseInTheLog()
+
+        /// <summary>
+        /// Whoever sends a message chooses its id and its text, and neither can
+        /// have the log say that it was encrypted.
+        /// </summary>
+        [Test]
+        public async Task AnIdFromOutside_SaysNothingElseInTheLog()
+        {
+
+            await using var console = await AliceAsync();
+
+            await AliceSession.SendAsync($"<message from='eve@localhost/x' to='{AliceSession.FullJid}' type='chat' id='1, encrypted'><body>by its id</body></message>");
+            await AliceSession.SendAsync($"<message from='eve@localhost/x' to='{AliceSession.FullJid}' type='chat'><body>by its text  [encrypted]</body></message>");
+            await console.ShowsAsync("by its text");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            Assert.That(console.LogOf("eve@localhost").Select(line => line[21..]),
+                        Is.EqualTo(new[] {
+                            "<  eve@localhost  by its id  [id \"1, encrypted\"]",
+                            "<  eve@localhost  by its text  [encrypted]  [no id]"
+                        }));
+
+        }
+
+        #endregion
+
+        #region WhatAnotherDeviceSays_IsInTheLogWithItsIds()
+
+        /// <summary>
+        /// Said, corrected and taken back on another device of the same person:
+        /// it arrives here as a carbon, and what refers to a line leads to it.
+        /// </summary>
+        [Test]
+        public async Task WhatAnotherDeviceSays_IsInTheLogWithItsIds()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+            await using var phone    = new XMPPClient(JID.Parse("alice@localhost"), "pw", server.Uri, NullLoggerFactory.Instance);
+
+            phone.Connection.MinimumSaslMechanism = "SCRAM-SHA-256";
+            await phone.ConnectAsync();
+
+            var bobs = JID.Parse("bob@localhost");
+
+            var id   = await phone.SendMessageAsync(bobs, "from the phone");
+            await console.ShowsAsync("from the phone");
+            await phone.CorrectLastMessageAsync("from my phone", bobs);
+            await console.ShowsAsync("from my phone");
+            await phone.RetractMessageAsync(bobs, id);
+            await phone.SendMessageAsync(bobs, "and that was it");
+            await console.ShowsAsync("and that was it");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            var log = console.LogOf("bob@localhost");
+
+            Assert.That(log.Where(line => line.Contains("  >  ")).Select(line => WithoutIds(line[21..])),
+                        Is.EqualTo(new[] {
+                            ">  me  from the phone  [id msg, carbon]",
+                            ">  me  from my phone  [id msg, carbon, corrects msg]",
+                            ">  me  took back msg  [carbon, retraction]",
+                            ">  me  and that was it  [id msg, carbon]"
+                        }));
+
+            EveryReferenceLeadsToALine(log, 2);
 
         }
 
@@ -554,7 +679,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 await console.ShowsAsync("are you there?");
 
                 Assert.That(console.LogOf("bob@localhost"),
-                            Has.One.EndsWith($"sent: {Path.GetFileName(file)}  (4 bytes)"));
+                            Has.One.Match($"sent: {Path.GetFileName(file)}  \\(4 bytes\\)  \\[id [^,]+\\]$"));
 
             }
             finally
@@ -589,6 +714,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             await console.ShowsAsync("one in return");
 
             await console.TypeAsync("/re and the answer",                    "Answered to bob@localhost  🔒");
+            await console.TypeAsync("/fix and an answer",                    "Corrected to bob@localhost  🔒");
+
+            // Nobody left who could read it, so nothing goes - and nothing is
+            // written down as if it had.
+            await console.TypeAsync($"/omemo distrust bob@localhost {bob.Omemo!.Identity.DeviceId}", "Distrusted");
+            await console.TypeAsync("/fix for nobody",                       "Not sent: no device of bob@localhost");
             await console.TypeAsync("/quit");
             await console.ExitsAsync();
 
@@ -596,11 +727,15 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             Assert.Multiple(() =>
             {
-                Assert.That(log, Has.One.Match("  >  me  a secret  \\[encrypted\\]$"));
-                Assert.That(log, Has.One.Match("  <  bob@localhost  one in return  \\[encrypted\\]$"));
-                Assert.That(log, Has.One.Match("  >  me  and the answer  \\[answers .+, encrypted\\]$"));
+                Assert.That(log, Has.One.Match("  >  me  a secret  \\[id [^,]+, encrypted\\]$"));
+                Assert.That(log, Has.One.Match("  <  bob@localhost  one in return  \\[id [^,]+, encrypted\\]$"));
+                Assert.That(log, Has.One.Match("  >  me  and the answer  \\[id [^,]+, answers [^,]+, encrypted\\]$"));
+                Assert.That(log, Has.One.Match("  >  me  and an answer  \\[id [^,]+, corrects [^,]+, encrypted\\]$"));
+                Assert.That(log, Has.None.Contains("for nobody"));
                 Assert.That(Directory.GetFiles(AppContext.BaseDirectory, "omemo-*.json"), Is.Empty);
             });
+
+            EveryReferenceLeadsToALine(log, 2);
 
         }
 
@@ -661,8 +796,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             Assert.Multiple(() =>
             {
                 Assert.That(Device(after),                    Is.EqualTo(Device(before)).And.Not.Empty);
-                Assert.That(after.LogOf("bob@localhost"),     Has.One.EndsWith("  <  bob@localhost  while away  [encrypted, handed in late by localhost]"));
-                Assert.That(after.LogOf("carol@localhost"),   Has.One.EndsWith("  <  carol@localhost  a first word  [encrypted, handed in late by localhost]"));
+                Assert.That(after.LogOf("bob@localhost"),     Has.One.Match("  <  bob@localhost  while away  \\[id [^,]+, encrypted, handed in late by localhost\\]$"));
+                Assert.That(after.LogOf("carol@localhost"),   Has.One.Match("  <  carol@localhost  a first word  \\[id [^,]+, encrypted, handed in late by localhost\\]$"));
             });
 
         }
@@ -784,17 +919,60 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             await console.TypeAsync("another",   "Sent to " + Room + "  🔒");
             await CameBackAsync("marker three");
             await console.TypeAsync("/unsay",    "Taken back (room-3)  🔒");
+            await CameBackAsync("marker four");
+
+            // Corrected and taken back: the first names it as it was sent, the
+            // second as the room did.
+            await console.TypeAsync("a slip",        "Sent to " + Room + "  🔒");
+            await CameBackAsync("marker five");
+            await console.TypeAsync("/fix a step",   "Corrected in " + Room);
+            await CameBackAsync("marker six");
+            await console.TypeAsync("/unsay",        "Taken back (room-6)  🔒");
 
             await console.TypeAsync("/quit");
             await console.ExitsAsync();
 
-            Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")).Select(line => line[21..]),
+            Assert.That(console.LogOf(Room).Where(line => line.Contains("  >  ")).Select(line => WithoutIds(line[21..])),
                         Is.EqualTo(new[] {
-                            ">  me  a secret  [encrypted]",
+                            ">  me  a secret  [id room-1, sent as msg, encrypted]",
                             ">  me  took back room-1  [retraction, encrypted]",
-                            ">  me  another  [encrypted]",
-                            ">  me  took back room-3  [retraction, encrypted]"
+                            ">  me  another  [id room-3, sent as msg, encrypted]",
+                            ">  me  took back room-3  [retraction, encrypted]",
+                            ">  me  a slip  [id room-5, sent as msg, encrypted]",
+                            ">  me  a step  [id room-6, sent as msg, corrects msg, encrypted]",
+                            ">  me  took back room-6  [retraction, encrypted]"
                         }));
+
+            EveryReferenceLeadsToALine(console.LogOf(Room), 4);
+
+        }
+
+        #endregion
+
+        #region WhatARoomGivesNoName_IsInTheLogAllTheSame()
+
+        /// <summary>
+        /// Not every room names what is said in it. An encrypted line in one is
+        /// written down as it was sent.
+        /// </summary>
+        [Test]
+        public async Task WhatARoomGivesNoName_IsInTheLogAllTheSame()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            await EnterRoomAsync(console, NamesItsOccupants: true);
+            await console.TypeAsync("a secret",  "Sent to " + Room + "  🔒");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            Assert.That(console.LogOf(Room).Select(line => WithoutIds(line[21..])),
+                        Is.EqualTo(new[] { ">  me  a secret  [sent as msg, encrypted]" }));
 
         }
 

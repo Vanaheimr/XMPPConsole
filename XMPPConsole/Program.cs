@@ -87,16 +87,22 @@ class Program
     private static MediaStore? _mediaStore;
 
     /// <summary>
-    /// What was said in a room in the clear and has not come back from it yet.
-    /// It is logged when it does.
+    /// What was said in a room in the clear and has not come back from it yet,
+    /// files included. It is logged when it does.
     /// </summary>
     private static readonly RoomEchoes _roomEchoes = new();
 
     /// <summary>
-    /// The same for files, apart because a file has its line in the log as soon
-    /// as it is uploaded - so what comes back is only to be recognised.
+    /// XEP-0308: the id the last line to each recipient was sent under, which is
+    /// what a correction of it names.
     /// </summary>
-    private static readonly RoomEchoes _roomFiles = new();
+    /// <remarks>
+    /// The client knows it and does not say it. For the log it is kept here once
+    /// more, under the same rule: per person, except that in a room everybody
+    /// and each occupant alone are recipients of their own. A correction is
+    /// never noted - the next one names the original again.
+    /// </remarks>
+    private static readonly Dictionary<JID, String> _lastSentAs = [];
 
     /// <summary>
     /// XEP-0461: the last message that came from each conversation partner -
@@ -160,7 +166,8 @@ class Program
 
     /// <summary>
     /// XEP-0384: tells our encrypted lines coming back out of a room from the
-    /// retractions coming back the same way.
+    /// retractions coming back the same way, and has the lines logged under the
+    /// name the room gave them.
     /// </summary>
     private static readonly EncryptedRoomLines _encryptedRoomLines
         = new ((room, named) => _lastOwn[room] = (named, MessageType.GroupChat, true));
@@ -540,8 +547,47 @@ class Program
     /// given with <c>/re</c> - and everything encrypted looked like a monologue
     /// of the far side.
     /// </remarks>
-    private static void LogOwn(JID Peer, String Body, String? Note = null)
+    private static void LogOwn(JID Peer, String Body, String? Note)
         => LogMessage(Peer.Bare.ToString(), DateTime.Now, ChatLogKind.Outgoing, "me", Body, Note);
+
+
+    /// <summary>
+    /// How an encrypted line in a room is written down, once the room has said
+    /// what it calls it - see <see cref="EncryptedRoomLines"/>.
+    /// </summary>
+    private static Action<String, String?> LogOnceNamed(JID Room, String Body, String? Note = null)
+    {
+
+        var when = DateTime.Now;
+
+        return (sentAs, named) => LogMessage(Room.Bare.ToString(), when, ChatLogKind.Outgoing, "me", Body,
+                                             ChatLogNotes.Of(named, sentAs, Note, "encrypted"));
+
+    }
+
+
+    /// <summary>
+    /// Notes what a correction will name. For every line that went out, and not
+    /// for a correction itself.
+    /// </summary>
+    private static void NoteSentAs(JID To, String? SentAs)
+    {
+        if (SentAs is not null)
+            _lastSentAs[RecipientOf(To)] = SentAs;
+    }
+
+    /// <summary>
+    /// What a correction sent there now is one of.
+    /// </summary>
+    private static String CorrectsWhat(JID? To)
+        => To is JID to && _lastSentAs.TryGetValue(RecipientOf(to), out var sentAs)
+               ? $"corrects {ChatLogNotes.Quoted(sentAs)}"
+               : "correction";
+
+    private static JID RecipientOf(JID To)
+        => _client?.Room(To.Bare) is null
+               ? To.Bare
+               : To;
 
 
     /// <summary>
@@ -549,35 +595,35 @@ class Program
     /// the room to have it logged - see <see cref="RoomEchoes"/>.
     /// </summary>
     /// <param name="Room">The room, or null when it does not go to one.</param>
-    /// <param name="Text">What the room will hand back.</param>
-    /// <param name="WentOut">
-    /// Whether it went, and in the clear. An encrypted line comes back too, but
-    /// unreadable, so that one is logged by whoever sent it.
+    /// <param name="Text">What the room will hand back - or what is to be said about a file.</param>
+    /// <param name="SentAs">
+    /// The id it went out under in the clear, or null when it did not. An
+    /// encrypted line comes back too, but unreadable, so that one goes through
+    /// <see cref="EncryptedRoomLines"/>.
     /// </param>
-    private static async Task<T> ThroughRoomAsync<T>(RoomEchoes       Echoes,
-                                                     JID?             Room,
-                                                     String           Text,
-                                                     String?          Note,
-                                                     Func<Task<T>>    Send,
-                                                     Func<T, Boolean> WentOut)
+    private static async Task<T> ThroughRoomAsync<T>(JID?              Room,
+                                                     String            Text,
+                                                     String?           Note,
+                                                     Func<Task<T>>     Send,
+                                                     Func<T, String?>  SentAs,
+                                                     Boolean           IsFile = false)
     {
 
         if (Room is not JID room)
             return await Send();
 
-        var line  = Echoes.Expect(room.Bare.ToString(), Text, Note);
-        var went  = false;
+        var line = _roomEchoes.Expect(room.Bare.ToString(), Text, Note, IsFile);
 
         try
         {
             var result = await Send();
-            went = WentOut(result);
+            line.SentAs = SentAs(result);
             return result;
         }
         finally
         {
-            if (!went)
-                Echoes.Forget(line);
+            if (line.SentAs is null)
+                _roomEchoes.Forget(line);
         }
 
     }
@@ -588,17 +634,41 @@ class Program
     /// </summary>
     private static void LogWhatNeverCameBack()
     {
+
+        // Nothing about being confirmed: a room without names for its lines
+        // hands an encrypted one back and it is not noticed here.
+        _encryptedRoomLines.WriteDownTheRest();
+
+        const String missing = "not confirmed by the room";
+
         foreach (var line in _roomEchoes.TakeMissing())
-            _chatLog?.Message(line.Room, line.When, ChatLogKind.Outgoing, "me", line.Text,
-                              (line.Note is null ? "" : line.Note + ", ") + "not confirmed by the room");
+        {
+
+            var note = line.Note == Retraction
+                           ? ChatLogNotes.Join(line.Note, missing)
+                           : ChatLogNotes.Of(null, line.SentAs, line.Note, missing);
+
+            if (line.IsFile)
+                _chatLog?.Media  (line.Room, line.When, line.Text, note);
+            else
+                _chatLog?.Message(line.Room, line.When, ChatLogKind.Outgoing, "me", line.Text, note);
+
+        }
+
     }
+
+    /// <summary>
+    /// The note of a retraction. It has no id beside it: nothing ever refers to
+    /// one.
+    /// </summary>
+    private const String Retraction = "retraction";
 
     /// <summary>
     /// How a retraction stands in the log. The words that travel with it are
     /// for clients which do not know the extension, and nobody wrote them.
     /// </summary>
     private static String TookBack(String? Id)
-        => $"took back {Id}";
+        => $"took back {ChatLogNotes.Quoted(Id)}";
 
 
     /// <summary>
@@ -1010,7 +1080,10 @@ class Program
             if (why is null)
             {
 
-                var sent = await _client.SendEncryptedRoomMessageAsync(room.Address, input);
+                var sent = await _encryptedRoomLines.SayAsync(
+                                     () => _client.SendEncryptedRoomMessageAsync(room.Address, input),
+                                     line => line.MessageId,
+                                     LogOnceNamed(room.Address, input));
 
                 messageId   = sent.MessageId;
                 inTheClear  = sent.Refusal;
@@ -1025,9 +1098,9 @@ class Program
 
             else
             {
-                messageId   = await ThroughRoomAsync(_roomEchoes, room.Address, input, null,
+                messageId   = await ThroughRoomAsync(room.Address, input, null,
                                                      () => _client.SendRoomMessageAsync(room.Address, input),
-                                                     _  => true);
+                                                     id => id);
                 inTheClear  = why;
             }
 
@@ -1058,15 +1131,17 @@ class Program
         }
         else
         {
+
+            NoteSentAs(_client.CurrentChatPartner!.Value, messageId);
+
             Console.WriteLine($"  → Sent to {GetShortJid(_client.CurrentChatPartner!.Value)}" +
                               (room is null      ? ""
                              : inTheClear is null ? "  🔒"
                              :                      $"  (in the clear: {inTheClear})"));
 
-            // In the clear in a room: when the room hands it back.
-            if (room is null || inTheClear is null)
-                LogOwn(_client.CurrentChatPartner!.Value, input,
-                       room is not null ? "encrypted" : null);
+            // In a room: when the room hands it back.
+            if (room is null)
+                LogOwn(_client.CurrentChatPartner!.Value, input, ChatLogNotes.Of(messageId, null));
 
         }
 
@@ -1112,11 +1187,8 @@ class Program
                     // say so.
                     _lastOwn[JID.Parse(msgParts[0]).Bare.ToString()] = (sentId, MessageType.Chat, false);
                     Console.WriteLine($"  → Sent to {GetShortJid(JID.Parse(msgParts[0]))}");
-                    LogMessage(JID.BareTextOf(msgParts[0]),
-                               DateTime.Now,
-                               ChatLogKind.Outgoing,
-                               "me",
-                               msgParts[1]);
+                    NoteSentAs(JID.Parse(msgParts[0]), sentId);
+                    LogOwn(JID.Parse(msgParts[0]), msgParts[1], ChatLogNotes.Of(sentId, null));
                 }
                 break;
 
@@ -1133,10 +1205,7 @@ class Program
                 {
                     Console.WriteLine("Syntax: /fix <correct text>");
                 }
-                else if (await ThroughRoomAsync(_roomEchoes, EverybodyInRoom(client.CurrentChatPartner), args, "correction",
-                                                () => client.CorrectLastAsync(args),
-                                                sent => sent is { Refusal: null, Encrypted: false })
-                             is not CorrectionSent correction)
+                else if (await CorrectAsync(args) is not CorrectionSent correction)
                 {
                     Console.WriteLine(client.CurrentChatPartner is null
                                           ? "No recipient set. Use /to <jid>"
@@ -1153,6 +1222,18 @@ class Program
                     Console.WriteLine($"  Not sent: {correction.Refusal}");
                 }
 
+                // What nobody can read does not go out, so there is nothing
+                // that was corrected.
+                else if (correction.MessageId is null)
+                {
+
+                    Console.WriteLine($"[!] Not sent: no device of {GetShortJid(client.CurrentChatPartner!.Value)} could be given a key.");
+
+                    foreach (var u in correction.Skipped)
+                        Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
+
+                }
+
                 else
                 {
 
@@ -1161,15 +1242,15 @@ class Program
                                            : $"  ✎ Corrected to {GetShortJid(client.CurrentChatPartner!.Value)}") +
                                       (correction.Encrypted ? "  🔒" : ""));
 
-                    if (!correction.Readable)
-                        Console.WriteLine("[!] encrypted, but NO device of theirs can read it.");
-
                     foreach (var u in correction.Skipped)
                         Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
 
-                    if (correction.Encrypted || EverybodyInRoom(client.CurrentChatPartner) is null)
+                    // In a room: when the room hands it back.
+                    if (EverybodyInRoom(client.CurrentChatPartner) is null)
                         LogOwn(client.CurrentChatPartner!.Value, args,
-                               correction.Encrypted ? "correction, encrypted" : "correction");
+                               ChatLogNotes.Of(correction.MessageId, null,
+                                               CorrectsWhat(client.CurrentChatPartner),
+                                               correction.Encrypted ? "encrypted" : null));
 
                 }
                 break;
@@ -1505,6 +1586,8 @@ class Program
         var encrypted   = _arrivedEncrypted.TryGetValue(answered, out _);
         var sealedUp    = false;
         var inTheClear  = (String?) null;
+        var sentAs      = (String?) null;
+        var answers     = $"answers {ChatLogNotes.Quoted(replyToId)}";
 
         // In a room by the rule an ordinary line follows there: encrypted when
         // the room can carry it, in the clear when it cannot - and then only
@@ -1520,12 +1603,15 @@ class Program
             if (why is null)
             {
 
-                var sent = await client.SendEncryptedRoomReplyAsync(room,
-                                                                    args,
-                                                                    replyToId,
-                                                                    replyToAuthor:  answered.From,
-                                                                    quotedText:     answered.Text,
-                                                                    quotedAuthor:   answered.From.Resourcepart);
+                var sent = await _encryptedRoomLines.SayAsync(
+                                     () => client.SendEncryptedRoomReplyAsync(room,
+                                                                              args,
+                                                                              replyToId,
+                                                                              replyToAuthor:  answered.From,
+                                                                              quotedText:     answered.Text,
+                                                                              quotedAuthor:   answered.From.Resourcepart),
+                                     line => line.MessageId,
+                                     LogOnceNamed(room, args, answers));
 
                 if (sent.Refusal is not null)
                 {
@@ -1533,7 +1619,8 @@ class Program
                     return;
                 }
 
-                sealedUp = true;
+                sealedUp  = true;
+                sentAs    = sent.MessageId;
 
             }
 
@@ -1546,10 +1633,10 @@ class Program
 
             else
             {
-                await ThroughRoomAsync(_roomEchoes, room, args, $"answers {replyToId}",
-                                       () => client.ReplyToAsync(answered, args),
-                                       id => id is not null);
-                inTheClear = why;
+                sentAs      = await ThroughRoomAsync(room, args, answers,
+                                                     () => client.ReplyToAsync(answered, args),
+                                                     id => id);
+                inTheClear  = why;
             }
 
         }
@@ -1578,25 +1665,32 @@ class Program
             if (!sent.Readable)
                 return;
 
-            sealedUp = true;
+            sealedUp  = true;
+            sentAs    = sent.MessageId;
 
-            NoteOwnLine(answered, sent.MessageId, Encrypted: true);
+            NoteOwnLine(answered, sentAs, Encrypted: true);
 
         }
 
         else
-            NoteOwnLine(answered, await client.ReplyToAsync(answered, args), Encrypted: false);
+        {
+            sentAs = await client.ReplyToAsync(answered, args);
+            NoteOwnLine(answered, sentAs, Encrypted: false);
+        }
+
+        NoteSentAs(answered.Type == MessageType.GroupChat ? answered.From.Bare : answered.From, sentAs);
 
         Console.ForegroundColor = ConsoleColor.DarkGray;
         Console.WriteLine($"  ↩ {Shorten(answered.Text)}");
         Console.ResetColor();
 
-        // In the clear to everybody in a room: when the room hands it back.
-        if (sealedUp || answered.Type != MessageType.GroupChat)
+        // To everybody in a room: when the room hands it back.
+        if (answered.Type != MessageType.GroupChat)
             LogOwn(answered.From, args,
-                   $"answers {replyToId}" +
-                   (answered.IsRoomPrivate ? $", privately to {answered.From.Resourcepart}" : "") +
-                   (sealedUp               ? ", encrypted" : ""));
+                   ChatLogNotes.Of(sentAs, null,
+                                   answers,
+                                   answered.IsRoomPrivate ? $"privately to {answered.From.Resourcepart}" : null,
+                                   sealedUp               ? "encrypted" : null));
 
         Console.WriteLine($"  Answered to {GetShortJid(client.CurrentChatPartner.Value)}" +
                           (sealedUp               ? "  🔒"
@@ -1714,12 +1808,16 @@ class Program
 
         await using var content = file.OpenRead();
 
+        // The name and not the address: that one carries the key when the file
+        // went encrypted.
+        var what = $"sent: {file.Name}  ({file.Length} bytes{(encrypted ? ", encrypted" : "")})";
+        var room = client.Room(partner)?.Address;
+
         // Encrypted is the file and not the message about it, so a room hands
         // that one back readable as well.
         var sent = await ThroughRoomAsync(
-                             _roomFiles,
-                             client.Room(partner)?.Address,
-                             "",
+                             room,
+                             what,
                              null,
                              () => encrypted
                                        ? client.SendEncryptedFileAsync(partner, content, file.Name,
@@ -1727,7 +1825,8 @@ class Program
                                        : client.SendFileAsync(partner, content, file.Length, file.Name,
                                                               HttpFileUpload.GuessContentType(file.Name),
                                                               MessageTypeOf(client, partner)),
-                             outcome => outcome.Sent
+                             outcome => outcome.MessageId,
+                             IsFile: true
                          );
 
         if (!sent.Sent)
@@ -1747,15 +1846,44 @@ class Program
 
         }
 
-        // The name and not the address: that one carries the key when the file
-        // went encrypted.
-        _chatLog?.Media(partner.Bare.ToString(), DateTime.Now,
-                        $"sent: {file.Name}  ({file.Length} bytes{(encrypted ? ", encrypted" : "")})");
+        NoteSentAs(partner, sent.MessageId);
+
+        // In a room: when the room hands it back.
+        if (room is null)
+            _chatLog?.Media(partner.Bare.ToString(), DateTime.Now, what, ChatLogNotes.Of(sent.MessageId, null));
 
         Console.WriteLine(encrypted
                               ? $"Sent. The service is holding bytes it cannot read; whoever can read " +
                                  "the message can read the file."
                               : "Sent.");
+
+    }
+
+    /// <summary>
+    /// XEP-0308: corrects the last line said to whoever the conversation is
+    /// with - and leaves it to a room to have that logged.
+    /// </summary>
+    /// <remarks>
+    /// Whether it goes encrypted is decided by the line it corrects, and that is
+    /// known only afterwards. In a room it is therefore expected back on both
+    /// ways, and goes on one.
+    /// </remarks>
+    private static Task<CorrectionSent?> CorrectAsync(String Text)
+    {
+
+        var client  = _client!;
+        var what    = CorrectsWhat(client.CurrentChatPartner);
+
+        if (EverybodyInRoom(client.CurrentChatPartner) is not JID room)
+            return client.CorrectLastAsync(Text);
+
+        return _encryptedRoomLines.SayAsync(
+                   () => ThroughRoomAsync(room, Text, what,
+                                          () => client.CorrectLastAsync(Text),
+                                          sent => sent is { Encrypted: false } ? sent.MessageId : null),
+                   sent => sent is { Encrypted: true } ? sent.MessageId : null,
+                   LogOnceNamed(room, Text, what)
+               );
 
     }
 
@@ -2211,12 +2339,11 @@ class Program
         // retraction of an encrypted line names it beside the encryption, and
         // tells everybody watching that its author wanted it gone.
         if (!last.Encrypted)
-            await ThroughRoomAsync(_roomEchoes,
-                                   last.Type == MessageType.GroupChat ? where.Bare : null,
+            await ThroughRoomAsync(last.Type == MessageType.GroupChat ? where.Bare : null,
                                    TookBack(last.Id),
-                                   "retraction",
+                                   Retraction,
                                    () => _client.RetractMessageAsync(where.Bare, last.Id, last.Type),
-                                   _  => true);
+                                   id => id);
 
         else if (last.Type == MessageType.GroupChat)
         {
@@ -2261,7 +2388,7 @@ class Program
         _lastOwn.TryRemove(new (where.Bare.ToString(), last));
 
         if (last.Encrypted || last.Type != MessageType.GroupChat)
-            LogOwn(where, TookBack(last.Id), last.Encrypted ? "retraction, encrypted" : "retraction");
+            LogOwn(where, TookBack(last.Id), ChatLogNotes.Join(Retraction, last.Encrypted ? "encrypted" : null));
 
         Console.ForegroundColor = ConsoleColor.DarkYellow;
         Console.WriteLine($"  \u21B6 Taken back ({last.Id})" + (last.Encrypted ? "  \uD83D\uDD12" : ""));
@@ -2300,7 +2427,7 @@ class Program
             return;
         }
 
-        if (await _client!.SendRoomPrivateMessageAsync(room.Address, parts[0], parts[1]) is null)
+        if (await _client!.SendRoomPrivateMessageAsync(room.Address, parts[0], parts[1]) is not String sentAs)
         {
             Console.WriteLine("  Not in that room.");
             return;
@@ -2310,7 +2437,8 @@ class Program
         Console.WriteLine($"  (privately) to {parts[0]}: {parts[1]}");
         Console.ResetColor();
 
-        LogOwn(room.Address, parts[1], $"privately to {parts[0]}");
+        NoteSentAs(JID.Parse($"{room.Address.Bare}/{parts[0]}"), sentAs);
+        LogOwn(room.Address, parts[1], ChatLogNotes.Of(sentAs, null, $"privately to {parts[0]}"));
 
     }
 
@@ -3137,7 +3265,8 @@ class Program
                 if (sent.MessageId is not null)
                 {
                     _lastOwn[JID.Parse(parts[1]).Bare.ToString()] = (sent.MessageId, MessageType.Chat, true);
-                    LogOwn(JID.Parse(parts[1]), parts[2], "encrypted");
+                    NoteSentAs(JID.Parse(parts[1]), sent.MessageId);
+                    LogOwn(JID.Parse(parts[1]), parts[2], ChatLogNotes.Of(sent.MessageId, null, "encrypted"));
                 }
 
                 // Readable is kept apart from an empty Skipped on purpose. One
@@ -4033,18 +4162,25 @@ class Program
                         ? TookBack(message.RetractsId)
                         : message.Text;
 
-        // A file has its line already, from when it was uploaded.
-        var fileOfOurs = ourName && message.IsFile && _roomFiles.Arrived(peer, "");
+        var fromHere = ourName
+                           ? _roomEchoes.Arrived(peer, message.IsFile ? null : text)
+                           : null;
 
         // Out of the history of a room, our name proves nothing: somebody else
         // may have had it before we came.
-        var ours = fileOfOurs ||
-                   (ourName && (_roomEchoes.Arrived(peer, text) || !message.IsDelayed));
+        var ours = fromHere is not null ||
+                   (ourName && !message.IsDelayed);
 
         // The timestamp of the message and not the one of this moment: a
         // message handed in late belongs in the log where it was said, which is
         // the whole point of XEP-0203.
-        if (!fileOfOurs)
+        //
+        // A file of ours by its name, which was known here and is not in what
+        // came back.
+        if (fromHere is { IsFile: true })
+            _chatLog?.Media(peer, message.Timestamp, fromHere.Text, NoteFor(message));
+
+        else
             LogMessage(peer,
                        message.Timestamp,
                        ours ? ChatLogKind.Outgoing : ChatLogKind.Incoming,
@@ -4331,21 +4467,18 @@ class Program
     }
 
     /// <summary>
-    /// What a message is besides its text - or null when it is nothing else.
+    /// What a message is called, and what it is besides its text.
     /// </summary>
-    private static string? NoteFor(XMPPMessage Message)
+    private static string NoteFor(XMPPMessage Message)
     {
 
         var notes = new List<string>(4);
 
-        if (Message.IsRetraction)
-            notes.Add("retraction");
-
         if (Message.IsCorrection)
-            notes.Add($"corrects {Message.ReplacesId}");
+            notes.Add($"corrects {ChatLogNotes.Quoted(Message.ReplacesId)}");
 
         if (Message.RepliesTo is not null)
-            notes.Add($"answers {Message.RepliesTo.Id}");
+            notes.Add($"answers {ChatLogNotes.Quoted(Message.RepliesTo.Id)}");
 
         // Said to us alone, in the file of a room everybody else in it could
         // have written to.
@@ -4360,9 +4493,9 @@ class Program
                           ? "handed in late"
                           : $"handed in late by {Message.DelayedBy}");
 
-        return notes.Count == 0
-                   ? null
-                   : string.Join(", ", notes);
+        return Message.IsRetraction
+                   ? ChatLogNotes.Join([Retraction, .. notes])
+                   : ChatLogNotes.Of(Message.ReplyableId, Message.MessageId, [.. notes]);
 
     }
 
@@ -4457,9 +4590,12 @@ class Program
                    carbon.RetractsId is null
                        ? carbon.Text
                        : TookBack(carbon.RetractsId),
-                   "carbon" +
-                   (carbon.RetractsId is null ? "" : ", retraction") +
-                   (carbon.RepliesTo  is null ? "" : $", answers {carbon.RepliesTo.Id}"));
+                   carbon.RetractsId is null
+                       ? ChatLogNotes.Of(carbon.MessageId, null,
+                                         "carbon",
+                                         carbon.ReplacesId is null ? null : $"corrects {ChatLogNotes.Quoted(carbon.ReplacesId)}",
+                                         carbon.RepliesTo  is null ? null : $"answers {ChatLogNotes.Quoted(carbon.RepliesTo.Id)}")
+                       : ChatLogNotes.Join("carbon", Retraction));
 
         var timestamp = DateTime.Now.ToString("HH:mm:ss");
 

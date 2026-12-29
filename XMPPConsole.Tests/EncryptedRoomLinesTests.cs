@@ -96,6 +96,84 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         }
 
+
+        private readonly List<(String SentAs, String? Named)> written = [];
+
+        private void WriteDown(String SentAs, String? Named)
+            => written.Add((SentAs, Named));
+
+        /// <summary>
+        /// A line is written down under the name the room gave it, once - whether
+        /// that comes after the sending has returned or before.
+        /// </summary>
+        [Test]
+        public async Task ALine_IsWrittenDownWithItsName()
+        {
+
+            await room.SayAsync(() => Task.FromResult("msg-1"), id => id, WriteDown);
+            Assert.That(written, Is.Empty, "Written down before it had a name.");
+            room.CameBack(Room, "msg-1", "room-1");
+
+            await room.SayAsync(() => {
+                                    room.CameBack(Room, "msg-2", "room-2");
+                                    return Task.FromResult("msg-2");
+                                },
+                                id => id,
+                                WriteDown);
+
+            room.WriteDownTheRest();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(written,  Is.EqualTo(new (String, String?)[] { ("msg-1", "room-1"), ("msg-2", "room-2") }));
+                Assert.That(lines,    Is.EqualTo(new[] { "room-1", "room-2" }));
+            });
+
+        }
+
+        /// <summary>
+        /// A room that names nothing costs no line: it is written down without a
+        /// name after a while, and not again when one comes after all.
+        /// </summary>
+        [Test]
+        public async Task WithoutAName_ItIsWrittenDownAllTheSame()
+        {
+
+            var hasty = new EncryptedRoomLines((_, named) => lines.Add(named), TimeSpan.FromMilliseconds(50));
+
+            await hasty.SayAsync(() => Task.FromResult("msg-1"), id => id, WriteDown);
+
+            Assert.That(() => written.Count, Is.EqualTo(1).After(10_000, 20));
+
+            hasty.CameBack(Room, "msg-1", "room-1");
+            hasty.WriteDownTheRest();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(written,  Is.EqualTo(new (String, String?)[] { ("msg-1", null) }));
+                Assert.That(lines,    Is.EqualTo(new[] { "room-1" }), "And it can still be taken back.");
+            });
+
+        }
+
+        /// <summary>
+        /// The end of the session waits for nothing - and what never went out is
+        /// not written down at all.
+        /// </summary>
+        [Test]
+        public async Task AtTheEnd_WhatWentOutIsWrittenDown()
+        {
+
+            await room.SayAsync(() => Task.FromResult<String?>("msg-1"), id => id, WriteDown);
+            await room.SayAsync(() => Task.FromResult<String?>(null),    id => id, WriteDown);
+
+            room.WriteDownTheRest();
+            room.WriteDownTheRest();
+
+            Assert.That(written, Is.EqualTo(new (String, String?)[] { ("msg-1", null) }));
+
+        }
+
     }
 
 }
