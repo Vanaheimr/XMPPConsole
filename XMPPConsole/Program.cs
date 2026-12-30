@@ -191,6 +191,11 @@ class Program
                (_, what) => WriteWarning(what));
 
     /// <summary>
+    /// The rooms that have a subject, as far as we were told.
+    /// </summary>
+    private static readonly ConcurrentDictionary<JID, String> _roomSubjects = [];
+
+    /// <summary>
     /// Ends with the connection that stands, or stood last.
     /// </summary>
     private static CancellationToken _thisConnection;
@@ -450,7 +455,7 @@ class Program
         client.OnOccupantLeft              += (timestamp, sender, room, occupant, why, ct) => { RoomNote(room, $"{occupant.Nick} has gone"); return Task.CompletedTask; };
         client.OnOccupantRenamed           += (timestamp, sender, room, oldNick, newNick, isSelf, ct) => { if (isSelf) NoteRoom(room); RoomNote(room, $"{oldNick} is now {newNick}"); return Task.CompletedTask; };
         client.OnRoomJoined                += (timestamp, sender, room,            ct) => { NoteRoom(room); return Task.CompletedTask; };
-        client.OnRoomSubject               += (timestamp, sender, room, subject, by, ct) => { RoomNote(room, subject.Length == 0 ? "the subject was removed" : $"subject: {DisplayText.Line(subject)}"); return Task.CompletedTask; };
+        client.OnRoomSubject               += (timestamp, sender, room, subject, by, ct) => { HandleRoomSubject(room, subject); return Task.CompletedTask; };
         client.OnRoomLeft                  += (timestamp, sender, room, why,      ct) => { HandleRoomLeft(room, why); return Task.CompletedTask; };
 
         // XEP-0045, section 7.8: the only thing a room says about a room one is
@@ -1055,11 +1060,20 @@ class Program
             {
 
                 if (NotInItsRoom(input) is RoomsToReturnTo.Visit outside)
-                    Console.WriteLine(outside.PutOut is String what
-                                          ? $"[!] Not done, {what}. " +
-                                            $"/join {outside.Room} asks to be let in again, /part leaves it at that."
-                                          : $"[!] Not done, this console is not back in {outside.Room} yet. " +
-                                            $"/join {outside.Room} tries at once, /part gives it up.");
+                    Console.WriteLine(outside switch {
+
+                                          { PutOut:  String what }
+                                              => $"[!] Not done, {what}. " +
+                                                 $"/join {outside.Room} asks to be let in again, /part leaves it at that.",
+
+                                          { GivenUp: String why }
+                                              => $"[!] Not done, this console did not get back into {outside.Room}: {why}. " +
+                                                 $"/join {outside.Room} tries again, /part gives it up.",
+
+                                          _   => $"[!] Not done, this console is not back in {outside.Room} yet. " +
+                                                 $"/join {outside.Room} tries at once, /part gives it up."
+
+                                      });
 
                 else if (input.StartsWith('/'))
                     await ProcessCommandAsync(input, ct);
@@ -2279,12 +2293,16 @@ class Program
 
         if (outcome.TimedOut)
         {
+            _roomsToReturnTo.GiveUp(room, "it does not answer");
             Console.WriteLine($"{GetShortJid(room)} did not answer.");
             return;
         }
 
         if (!outcome.Joined)
         {
+
+            // Whatever was still trying to get in there ended above.
+            _roomsToReturnTo.GiveUp(room, WhyNot(outcome.Refusal!, nick).Refusal!);
 
             // The condition is the whole of what a person can act on: a taken
             // nickname is worth trying again with another, a ban is not.
@@ -2369,14 +2387,7 @@ class Program
             return new ("it does not answer");
 
         if (outcome.Refusal is StanzaError refusal)
-            return refusal.Condition switch {
-                       "conflict"               => new ($"the name '{Visit.Nick}' is taken in there"),
-                       "not-authorized"         => new ("it wants a password",  IsFinal: true),
-                       "registration-required"  => new ("it is members-only",   IsFinal: true),
-                       "forbidden"              => new ("we are banned from it", IsFinal: true),
-                       "not-allowed"            => new ("it is gone, and may not be created again", IsFinal: true),
-                       _                        => new (refusal.ToString())
-                   };
+            return WhyNot(refusal, Visit.Nick);
 
         var room  = outcome.Room!;
         var more  = "";
@@ -2403,6 +2414,20 @@ class Program
         return new (null);
 
     }
+
+    /// <summary>
+    /// Why a room does not let us in, and whether asking again would be of use.
+    /// </summary>
+    private static RoomsToReturnTo.Answer WhyNot(StanzaError Refusal, String Nick)
+
+        => Refusal.Condition switch {
+               "conflict"               => new ($"the name '{Nick}' is taken in there"),
+               "not-authorized"         => new ("it wants a password",  IsFinal: true),
+               "registration-required"  => new ("it is members-only",   IsFinal: true),
+               "forbidden"              => new ("we are banned from it", IsFinal: true),
+               "not-allowed"            => new ("it is gone, and may not be created again", IsFinal: true),
+               _                        => new (DisplayText.Line(Refusal.ToString()))
+           };
 
     /// <summary>
     /// XEP-0045: leaves the current room.
@@ -2968,7 +2993,9 @@ class Program
         var outside  = _roomsToReturnTo.Outside;
 
         foreach (var visit in outside)
-            Console.WriteLine($"{visit.Room}  as '{visit.Nick}'  ({(visit.PutOut is null ? "not back in yet" : "not in it any more")})");
+            Console.WriteLine($"{visit.Room}  as '{visit.Nick}'  ({(visit.PutOut  is not null ? "not in it any more" :
+                                                                       visit.GivenUp is not null ? $"not back in: {visit.GivenUp}" :
+                                                                                                   "not back in yet")})");
 
         if (rooms is null || rooms.Count == 0)
         {
@@ -4646,49 +4673,56 @@ class Program
     }
 
     /// <summary>
-    /// XEP-0045: out of a room - and the status codes say whether that was our
-    /// own doing.
+    /// XEP-0045: what the room is about, or that it is about nothing any more.
     /// </summary>
     /// <remarks>
-    /// <b>Four different things arrive as the same stanza</b>, and the numbers
-    /// are the only thing that tells them apart. Reported as "you have left the
-    /// room" they all read the same, and the one thing a person needs - whether
-    /// coming back is worth trying - is the one thing that would be dropped.
+    /// A room sends its subject to everybody who comes in, and an empty one when
+    /// it has none. Nobody removed anything then.
     /// </remarks>
+    private static void HandleRoomSubject(MucRoom room, String subject)
+    {
+
+        if (subject.Length > 0)
+        {
+            _roomSubjects[room.Address.Bare] = subject;
+            RoomNote(room, $"subject: {DisplayText.Line(subject)}");
+        }
+
+        else if (_roomSubjects.TryRemove(room.Address.Bare, out _))
+            RoomNote(room, "the subject was removed");
+
+    }
+
+    /// <summary>
+    /// XEP-0045: out of a room, by our own doing or not - see
+    /// <see cref="RoomDeparture"/>.
+    /// </summary>
     private static void HandleRoomLeft(MucRoom room, MucUserInfo? why)
     {
 
-        var putOut = false;
+        // Whoever leaves with /part has forgotten the room before it answers.
+        // Any other way out was not ours, and the next line would go to a room
+        // we are not in.
+        Boolean wasOurs;
 
-        // Shut down is not thrown out: a server says so to everybody before it
-        // is started anew. Usually the connection goes with it - and where it
-        // does not, only the rooms are away for a moment.
-        if (why?.Has(MucStatus.Shutdown) == true)
-        {
-            _roomsToReturnTo.Lost(room.Address, DateTime.Now);
-            _ = _roomsToReturnTo.ReturnAsync(room.Address, Later: true, _thisConnection);
-        }
+        if (RoomDeparture.IsThrownOut(why))
+            wasOurs = _roomsToReturnTo.PutOut(room.Address,
+                                              $"this console was {(why!.Has(MucStatus.Banned) ? "banned from"   :
+                                                                   why. Has(MucStatus.Kicked) ? "kicked out of" :
+                                                                                                "removed from")} {room.Address}");
 
-        // Not by our own doing, or /part would have forgotten the room. Whatever
-        // the numbers say: the next line would go to a room we are not in.
+        // Usually the connection is about to go as well, and the next one begins
+        // with going back. Where it does not, only the rooms were away.
         else
-            putOut = _roomsToReturnTo.PutOut(room.Address,
-                                             "this console was " +
-                                             (why?.Has(MucStatus.Banned) == true ? "banned from"   :
-                                              why?.Has(MucStatus.Kicked) == true ? "kicked out of" :
-                                                                                   "removed from") +
-                                             $" {room.Address}");
+        {
+            var now  = DateTime.Now;
+            wasOurs  = _roomsToReturnTo.Lost(room.Address, now);
+            _        = _roomsToReturnTo.ReturnLaterAsync(room.Address, now, _thisConnection);
+        }
 
         using var scope = Output();
 
-        var what = why switch {
-            null                                     => putOut ? "removed from" : "left",
-            _ when why.Has(MucStatus.Banned)         => "banned from",
-            _ when why.Has(MucStatus.Kicked)         => "kicked out of",
-            _ when why.Has(MucStatus.MembersOnly)    => "removed from (members only now)",
-            _ when why.Has(MucStatus.Shutdown)       => "removed from (the service is shutting down)",
-            _                                        => putOut ? "removed from" : "left"
-        };
+        var what = RoomDeparture.Describe(why, OnPurpose: !wasOurs);
 
         Console.ForegroundColor = what == "left" ? ConsoleColor.DarkGray : ConsoleColor.DarkYellow;
         Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {what} {GetShortJid(room.Address)}" +

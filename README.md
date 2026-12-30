@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **134 of
-134, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **150 of
+150, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -532,6 +532,14 @@ the same stanza, and the status codes are the only thing that tells them apart.
 Reported as "you have left the room" they read identically — and the one thing
 worth knowing, whether coming back is worth trying, would be the part dropped.
 
+Thrown out is only what the room says is that: a kick, a ban, a membership taken
+away, a room that is for members only from now on. Removed for a technical fault,
+because the service is shutting down, or without any reason given, nobody wanted
+you out, and the console goes back by itself after a few seconds. The first of
+these is what a restart of Prosody can look like from inside a room. A room that
+lets the console in and removes it again each time is waited for longer and longer,
+and given up after about a quarter of an hour.
+
 Whoever was thrown out still has the room as their conversation, and outside of it
 its address is one like any other: a line typed there would go to it as a private
 word to nobody. So nothing is sent to a room that put you out or was taken down,
@@ -803,7 +811,8 @@ name it had there — after `/disconnect` and `/reconnect` as well.
   password or a list of members ends it at once.
 - Until then nothing can be said there, neither to everybody nor to one of them,
   and a line typed for the room says so. `/rooms` shows it as `not back in yet`,
-  `/join` tries at once, and `/part` gives it up.
+  `/join` tries at once, and `/part` gives it up. Once nobody is trying any more,
+  both say that instead, and why: `not back in: we are banned from it`.
 - A room that its service did not keep comes back as a new one, without anything it
   was set to. If lines went out encrypted there before and cannot any more, that is
   said before the first one.
@@ -978,6 +987,7 @@ XMPPConsole/                             the console application
 ├── EndpointPolicy.cs                    which endpoints are opened at all
 ├── ConnectionNotes.cs                   what is said about a connection that comes and goes
 ├── RoomsToReturnTo.cs                   rooms to go back into, and rooms we were put out of
+├── RoomDeparture.cs                     out of a room: thrown out, or is there a way back
 ├── EncryptedRoomLines.cs                our own encrypted lines, back from a room
 ├── OmemoStorePath.cs                    where the OMEMO identity is kept, and by whom
 ├── ChatLogs/
@@ -1049,6 +1059,7 @@ there were more.
 | `EncryptedRoomLinesTests` | What is a line that comes back unreadable from a room, and what only the taking back of one? |
 | `ConnectionNotesTests` | What is said about a connection that comes and goes, and does a long outage leave the log readable? |
 | `RoomsToReturnToTests` | Which rooms does the console go back into after an outage, how often does it ask, and what of the history is only a repetition? |
+| `RoomDepartureTests` | Which of the numbers beside a departure mean that somebody wanted us out, and what is it called when there is none? |
 | `ConsoleSessionTests` | All of it together, as below |
 
 `ConsoleSessionTests` starts the console as the program it is, against the

@@ -443,18 +443,26 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
-        #region AfterAnOutage_TheConsoleIsBackInItsRoom(SaysSoBefore)
+        #region AfterAnOutage_TheConsoleIsBackInItsRoom(Before, Shown)
 
         /// <summary>
         /// Whoever was in a room before an outage is in it afterwards, reads what
         /// was said in between, and nothing of it twice.
         /// </summary>
-        /// <param name="SaysSoBefore">
-        /// Whether the room says that its service is shutting down, as one does
-        /// before it is started anew.
+        /// <remarks>
+        /// A service that is started anew may put everybody out of the room first.
+        /// Prosody does, and calls it a technical fault: that was taken for thrown
+        /// out, and the console stayed outside for good.
+        /// </remarks>
+        /// <param name="Before">
+        /// What stands beside the removal before the connection goes, or null when
+        /// there is none.
         /// </param>
-        [Test]
-        public async Task AfterAnOutage_TheConsoleIsBackInItsRoom([Values] Boolean SaysSoBefore)
+        [TestCase(null,                                          null)]
+        [TestCase("<status code='332'/>",                        "removed from (the service is shutting down) " + Room)]
+        [TestCase("<status code='333'/>",                        "removed from (a technical fault) "            + Room)]
+        [TestCase("",                                            "removed from (no reason given) "              + Room)]
+        public async Task AfterAnOutage_TheConsoleIsBackInItsRoom(String? Before, String? Shown)
         {
 
             server.OfferStreamResumption = false;
@@ -473,10 +481,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                                            SaidBefore("bob", "m1", "said before"),
                                            SaidBefore("bob", "m2", "said meanwhile") ]);
 
-            if (SaysSoBefore)
+            if (Before is not null)
             {
-                await AliceSession.SendAsync(Goes("alice", Yourself + "<status code='332'/>"));
-                await console.ShowsAsync("the service is shutting down");
+                await AliceSession.SendAsync(Goes("alice", Yourself + Before));
+                await console.ShowsAsync(Shown!);
             }
 
             server.KillAllSessions();
@@ -502,6 +510,103 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 Assert.That(log, Has.One.Match   ("back in the room as 'alice', away since 20"));
 
             });
+
+        }
+
+        #endregion
+
+        #region RemovedForAFault_TheConsoleGoesBack()
+
+        /// <summary>
+        /// Out of the room for a fault while the connection stands, the console
+        /// goes back - also where the fault is reported as a kick -, and until
+        /// then nothing is said there.
+        /// </summary>
+        [Test]
+        public async Task RemovedForAFault_TheConsoleGoesBack()
+        {
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+
+            var asked = RoomAnswers(_ => [ IsPresent("bob"), IsPresent("alice", Yourself) ]);
+
+            await AliceSession.SendAsync(Goes("alice", Yourself + "<status code='307'/><status code='333'/>"));
+            await console.ShowsAsync("removed from (a technical fault)");
+            await console.TypeAsync ("too early", $"this console is not back in {Room} yet");
+
+            await console.ShowsAsync($"Back in {Room} as 'alice', 2 present");
+            await console.TypeAsync ("here again", $"Sent to {Room}");
+
+            Assert.That(asked,                              Is.EqualTo(new[] { $"{Room}/alice" }));
+            Assert.That(sent.Select(message => message.Text), Is.EqualTo(new[] { "here again" }));
+
+        }
+
+        #endregion
+
+        #region NotLetInForGood_IsNotCalledYet()
+
+        /// <summary>
+        /// Banned while away, nobody is trying to get in any more, and what is
+        /// typed for the room says that and not "not yet".
+        /// </summary>
+        [Test]
+        public async Task NotLetInForGood_IsNotCalledYet()
+        {
+
+            server.OfferStreamResumption = false;
+
+            await using var console = await AliceAsync();
+
+            var sent = WhatGoesOut();
+
+            await EnterRoomAsync(console);
+
+            var asked = RoomAnswers(_ => [ Refuses("forbidden") ]);
+
+            server.KillAllSessions();
+
+            await console.ShowsAsync($"Not back in {Room}: we are banned from it.");
+            await console.TypeAsync ("to everybody", $"this console did not get back into {Room}: we are banned from it. /join {Room} tries again");
+            await console.TypeAsync ("/rooms",       $"{Room}  as 'alice'  (not back in: we are banned from it)");
+
+            Assert.That(asked,  Has.Count.EqualTo(1));
+            Assert.That(sent,   Is.Empty);
+
+        }
+
+        #endregion
+
+        #region ARoomWithoutASubject_LostNone()
+
+        /// <summary>
+        /// A room without a subject says so to everybody who comes in, and that is
+        /// not the news that somebody removed it.
+        /// </summary>
+        [Test]
+        public async Task ARoomWithoutASubject_LostNone()
+        {
+
+            await using var console = await AliceAsync();
+
+            Task Subject(String Text)
+                => AliceSession.SendAsync($"<message from='{Room}/bob' to='{AliceSession.FullJid}' type='groupchat'><subject>{Text}</subject></message>");
+
+            await EnterRoomAsync(console);
+
+            await Subject("");
+            await RoomSaysAsync("bob", "come in");
+            await console.ShowsAsync("come in");
+            Assert.That(console.Shown, Does.Not.Contain("the subject was removed"));
+
+            await Subject("on Friday");
+            await console.ShowsAsync("subject: on Friday");
+            await Subject("");
+            await console.ShowsAsync("the subject was removed");
 
         }
 
@@ -571,6 +676,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             await console.TypeAsync($"/msg {Room}/bob to one",    refused);
             await console.TypeAsync("/pm bob to one",             refused);
             await console.TypeAsync("/rooms",                     $"{Room}  as 'alice'  (not back in yet)");
+
+            // Asking by hand takes the place of asking by itself.
+            await console.TypeAsync($"/join {Room} alice",        "The name 'alice' is taken in there.");
+            await console.TypeAsync("to everybody",               $"this console did not get back into {Room}: the name 'alice' is taken in there");
             await console.TypeAsync("/msg bob@localhost a word",  "Sent to bob@localhost");
             await console.TypeAsync("/part",                      $"Not going back into {Room}");
             await console.TypeAsync("/rooms",                     "In no room.");

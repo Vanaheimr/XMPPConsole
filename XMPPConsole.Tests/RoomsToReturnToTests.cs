@@ -156,6 +156,57 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             Assert.That(reports.Last(),         Is.EqualTo($"Not back in {Chat}: no. /join {Chat} tries again, /part gives it up."));
             Assert.That(rooms.IsOutside(Chat),  Is.True);
 
+            // Nobody is on the way there any more, until the next connection.
+            Assert.That(rooms.OutsideOf(Chat)?.GivenUp,  Is.EqualTo("no"));
+
+            rooms.Entered(Chat, "alice");
+            Assert.That(rooms.OutsideOf(Chat)?.GivenUp,  Is.Null);
+
+        }
+
+        #endregion
+
+        #region ARoomThatRemovesUsEachTime_IsGivenUp()
+
+        /// <summary>
+        /// Removed without anybody wanting it, the console goes back - but not
+        /// for ever into a room that lets it in and removes it again.
+        /// </summary>
+        [Test]
+        public async Task ARoomThatRemovesUsEachTime_IsGivenUp()
+        {
+
+            var rooms = Rooms();
+            var when  = new DateTime(2026, 12, 30, 3, 15, 0);
+
+            async Task Removed(DateTime When)
+            {
+                rooms. Entered(Chat, "alice");
+                inside.TryRemove(Chat, out _);
+                await rooms.ReturnLaterAsync(Chat, When, CancellationToken.None);
+            }
+
+            for (var i = 0; i < 4; i++)
+                await Removed(when.AddMinutes(i));
+
+            Assert.That(attempts,                        Has.Count.EqualTo(3));
+            Assert.That(rooms.OutsideOf(Chat)?.GivenUp,  Is.EqualTo("it removes this console each time"));
+            Assert.That(reports,                         Is.EqualTo(new[] { $"Not back in {Chat}: it removes this console each time. " +
+                                                                            $"/join {Chat} tries again, /part gives it up." }));
+
+            // A day later that is something new.
+            await Removed(when.AddDays(1));
+
+            Assert.That(attempts,               Has.Count.EqualTo(4));
+            Assert.That(rooms.IsOutside(Chat),  Is.False);
+
+            // One that was left is nothing to go back to.
+            rooms.Forget(Chat);
+            inside.TryRemove(Chat, out _);
+            await rooms.ReturnLaterAsync(Chat, when.AddDays(2), CancellationToken.None);
+
+            Assert.That(attempts,               Has.Count.EqualTo(4));
+
         }
 
         #endregion
@@ -182,7 +233,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             Assert.That(rooms.PutOut(Other, "left"),        Is.False);
 
             await rooms.ReturnAsync(CancellationToken.None);
-            await rooms.ReturnAsync(Chat, false, CancellationToken.None);
+            await rooms.ReturnLaterAsync(Chat, DateTime.Now, CancellationToken.None);
 
             Assert.That(attempts,                         Is.Empty);
             Assert.That(rooms.OutsideOf(Chat)?.PutOut,    Is.EqualTo("kicked out"));

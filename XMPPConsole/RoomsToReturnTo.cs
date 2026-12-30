@@ -61,11 +61,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// <param name="Encrypted">Whether what was said there went out encrypted.</param>
         /// <param name="Since">Since when we are not in there any more.</param>
         /// <param name="PutOut">What put us out for good, as a sentence - or null when there is a way back.</param>
+        /// <param name="GivenUp">Why nobody is trying to get back in any more, or null while somebody is.</param>
         public sealed record Visit(JID        Room,
                                    String     Nick,
                                    Boolean    Encrypted   = false,
                                    DateTime?  Since       = null,
-                                   String?    PutOut      = null);
+                                   String?    PutOut      = null,
+                                   String?    GivenUp     = null);
 
         /// <summary>
         /// What came of an attempt.
@@ -85,10 +87,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         private readonly Lock                                                               sync      = new();
         private readonly Dictionary<JID, Visit>                                             visits    = [];
         private readonly Dictionary<JID, (Task Task, CancellationTokenSource Cancellation)>  underWay  = [];
+        private readonly Dictionary<JID, (Int32 Times, DateTime Last)>                      removals  = [];
+
+        /// <summary>
+        /// How long nothing may have happened for a removal to be the first one
+        /// again. Longer than any of the delays.
+        /// </summary>
+        private static readonly TimeSpan  LongAgo  = TimeSpan.FromMinutes(10);
 
         #endregion
 
-        #region Entered(Room, Nick, Encrypted = false) / Lost(Room, When) / PutOut(Room, What) / Forget(Room)
+        #region Entered(Room, Nick, Encrypted = false) / Lost(Room, When) / PutOut(Room, What) / GiveUp(Room, Why) / Forget(Room)
 
         /// <summary>
         /// We are in this room, under this name.
@@ -102,11 +111,19 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// <summary>
         /// We are not in there any more, and that was nobody's wish.
         /// </summary>
-        public void Lost(JID Room, DateTime When)
+        /// <returns>Whether it was one of the rooms, so that nobody meant to leave it.</returns>
+        public Boolean Lost(JID Room, DateTime When)
         {
             lock (sync)
-                if (visits.TryGetValue(Room.Bare, out var visit))
-                    visits[Room.Bare] = visit with { Since = visit.Since ?? When };
+            {
+
+                if (!visits.TryGetValue(Room.Bare, out var visit))
+                    return false;
+
+                visits[Room.Bare] = visit with { Since = visit.Since ?? When };
+                return true;
+
+            }
         }
 
         /// <summary>
@@ -135,13 +152,33 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         }
 
         /// <summary>
+        /// It did not let us in, and is not asked again before the next
+        /// connection. Still one of the rooms, but nothing is on its way there.
+        /// </summary>
+        /// <param name="Why">What it said, as it would stand behind a colon.</param>
+        public void GiveUp(JID Room, String Why)
+        {
+
+            if (IsInside(Room.Bare))
+                return;
+
+            lock (sync)
+                if (visits.TryGetValue(Room.Bare, out var visit))
+                    visits[Room.Bare] = visit with { GivenUp = Why };
+
+        }
+
+        /// <summary>
         /// Left, or given up: nothing to go back to.
         /// </summary>
         /// <returns>Whether it was one of the rooms.</returns>
         public Boolean Forget(JID Room)
         {
             lock (sync)
+            {
+                removals.Remove(Room.Bare);
                 return visits.Remove(Room.Bare);
+            }
         }
 
         #endregion
@@ -182,7 +219,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         #endregion
 
-        #region ReturnAsync(CancellationToken) / ReturnAsync(Room, Later, CancellationToken)
+        #region ReturnAsync(CancellationToken) / ReturnLaterAsync(Room, When, CancellationToken)
 
         /// <summary>
         /// Goes back into every room we are not in and were not thrown out of.
@@ -191,13 +228,50 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// <param name="CancellationToken">Ends with the connection.</param>
         public Task ReturnAsync(CancellationToken CancellationToken)
             => Task.WhenAll(Outside.Where (visit => visit.PutOut is null).
-                                    Select(visit => ReturnAsync(visit.Room, false, CancellationToken)));
+                                    Select(visit => ReturnAsync(visit.Room, TimeSpan.Zero, CancellationToken)));
 
         /// <summary>
-        /// Goes back into this room.
+        /// Out of this room although the connection stands, and nobody wanted
+        /// that: goes back, but not at once. It may only just have been shut down.
         /// </summary>
-        /// <param name="Later">Not at once: it has only just been shut down.</param>
-        public async Task ReturnAsync(JID Room, Boolean Later, CancellationToken CancellationToken)
+        /// <remarks>
+        /// A room that lets us in and removes us again, over and over, is waited
+        /// for longer each time and given up in the end. Without that the console
+        /// would come and go there every few seconds, in front of everybody in it.
+        /// </remarks>
+        /// <param name="When">When we were removed.</param>
+        /// <param name="CancellationToken">Ends with the connection.</param>
+        public async Task ReturnLaterAsync(JID Room, DateTime When, CancellationToken CancellationToken)
+        {
+
+            Int32 times;
+
+            lock (sync)
+            {
+
+                if (!Lost(Room, When))
+                    return;
+
+                times = removals.TryGetValue(Room.Bare, out var before) && When - before.Last < LongAgo
+                            ? before.Times
+                            : 0;
+
+                removals[Room.Bare] = (times + 1, When);
+
+            }
+
+            if (times < delays.Count)
+                await ReturnAsync(Room, delays[times], CancellationToken);
+
+            else
+            {
+                await StopAsync(Room);
+                NotBack(Room.Bare, "it removes this console each time");
+            }
+
+        }
+
+        private async Task ReturnAsync(JID Room, TimeSpan Wait, CancellationToken CancellationToken)
         {
 
             var room = Room.Bare;
@@ -215,7 +289,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
                 var cancellation = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
 
-                task            = Task.Run(() => TryAsync(room, Later, cancellation.Token), System.Threading.CancellationToken.None);
+                task            = Task.Run(() => TryAsync(room, Wait, cancellation.Token), System.Threading.CancellationToken.None);
                 underWay[room]  = (task, cancellation);
 
             }
@@ -224,16 +298,22 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         }
 
-        private async Task TryAsync(JID Room, Boolean Later, CancellationToken CancellationToken)
+        private async Task TryAsync(JID Room, TimeSpan Wait, CancellationToken CancellationToken)
         {
             try
             {
 
+                lock (sync)
+                    if (visits.TryGetValue(Room, out var before))
+                        visits[Room] = before with { GivenUp = null };
+
+                await Task.Delay(Wait, CancellationToken);
+
                 for (var attempt = 0; ; attempt++)
                 {
 
-                    if (attempt > 0 || Later)
-                        await Task.Delay(delays[Math.Max(attempt - 1, 0)], CancellationToken);
+                    if (attempt > 0)
+                        await Task.Delay(delays[attempt - 1], CancellationToken);
 
                     Visit? visit;
 
@@ -252,7 +332,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
                     if (answer.IsFinal || attempt >= delays.Count)
                     {
-                        Report(Room, $"Not back in {Room}: {answer.Refusal}. /join {Room} tries again, /part gives it up.");
+                        NotBack(Room, answer.Refusal);
                         return;
                     }
 
@@ -270,8 +350,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
             catch (Exception e)
             {
                 if (!CancellationToken.IsCancellationRequested)
-                    Report(Room, $"Not back in {Room}: {e.Message}");
+                    NotBack(Room, e.Message.TrimEnd('.'));
             }
+        }
+
+        /// <summary>
+        /// Noted before it is said: whoever reads it may type the next line at
+        /// once.
+        /// </summary>
+        private void NotBack(JID Room, String Why)
+        {
+            GiveUp(Room, Why);
+            Report(Room, $"Not back in {Room}: {Why}. /join {Room} tries again, /part gives it up.");
         }
 
         #endregion

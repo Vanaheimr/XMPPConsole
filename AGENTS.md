@@ -16,6 +16,7 @@ The program is in `XMPPConsole/`, its tests in `XMPPConsole.Tests/`.
 | Which endpoints are opened at all | `EndpointPolicy.cs` |
 | What is said about a lost connection, on screen and in the log | `ConnectionNotes.cs` |
 | Rooms to go back into, and rooms we were put out of | `RoomsToReturnTo.cs` |
+| Whether being out of a room means thrown out, and what it is called | `RoomDeparture.cs` |
 | Our own encrypted lines, back from a room | `EncryptedRoomLines.cs` |
 | Where the OMEMO identity is kept, and by whom | `OmemoStorePath.cs` |
 | The chat log, its paths, its notes in brackets, and shared files | `ChatLogs/` |
