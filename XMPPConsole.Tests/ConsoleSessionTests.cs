@@ -1417,12 +1417,12 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 await console.TypeAsync("/unsay",            "Nothing has gone out here");
 
                 await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
-                await console.TypeAsync("a line before",      "Sent to bob@localhost");
+                await console.TypeAsync("a line before",      "Sent to bob@localhost  🔒");
                 await console.TypeAsync($"/send -e {file}",   "Sent.  🔒");
                 await console.TypeAsync("/unsay",             "  🔒");
                 await console.TypeAsync("/unsay",             "Nothing has gone out here");
 
-                await WaitForAsync(() => atBob.Count == 2);
+                await WaitForAsync(() => atBob.Count == 3);
                 await console.TypeAsync("/quit");
                 await console.ExitsAsync();
 
@@ -1430,13 +1430,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
                 Assert.Multiple(() =>
                 {
-                    Assert.That(received[0].IsFile,      Is.True);
-                    Assert.That(received[1].RetractsId,  Is.EqualTo(received[0].MessageId));
+                    Assert.That(received[1].IsFile,      Is.True);
+                    Assert.That(received[2].RetractsId,  Is.EqualTo(received[1].MessageId));
                     Assert.That(frames,                  Has.None.Contains("aesgcm"), "The key went in the clear.");
                     Assert.That(frames,                  Has.None.Contains("<retract"));
                 });
 
-                NoKeyIn(console, "bob@localhost", received[0].Body);
+                NoKeyIn(console, "bob@localhost", received[1].Body);
 
                 var name = Path.GetFileName(file);
 
@@ -1449,7 +1449,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
                 Assert.That(console.LogOf("bob@localhost").Select(line => WithoutIds(line[21..])),
                             Is.EqualTo(new[] {
-                                ">  me  a line before  [id msg]",
+                                ">  me  a line before  [id msg, encrypted]",
                                 $"@  bob@localhost  sent: {name}  (4 bytes, encrypted)  [id msg, encrypted]",
                                 ">  me  took back msg  [retraction, encrypted]"
                             }));
@@ -1761,6 +1761,177 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             {
                 File.Delete(file);
             }
+
+        }
+
+        #endregion
+
+        #region WithOMEMO_ALineToOnePersonGoesEncrypted()
+
+        /// <summary>
+        /// With OMEMO on, what is said to one person goes encrypted without being
+        /// asked to - typed, by /msg and as an answer, corrected and taken back.
+        /// </summary>
+        /// <remarks>
+        /// Only /omemo on with an address and a text encrypted. A typed line went in
+        /// the clear, and nothing said so.
+        /// </remarks>
+        [Test]
+        public async Task WithOMEMO_ALineToOnePersonGoesEncrypted()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            var atBob = new ConcurrentQueue<XMPPMessage>();
+            bob.OnEncryptedMessage += (_, _, message, _, _) => { atBob.Enqueue(message); return Task.CompletedTask; };
+
+            var sent = WhatGoesOut();
+
+            await bob.SendMessageAsync(Alice, "the question");
+            await console.ShowsAsync("the question");
+
+            await console.TypeAsync("/msg bob@localhost by command",  "Sent to bob@localhost  🔒");
+            await console.TypeAsync("/to bob@localhost",              "Chatting with: bob@localhost");
+            await console.TypeAsync("/re the answer",                 "Answered to bob@localhost  🔒");
+            await console.TypeAsync("a typed line",                   "Sent to bob@localhost  🔒");
+            await console.TypeAsync("/fix a corrected line",          "Corrected to bob@localhost  🔒");
+            await console.TypeAsync("/unsay",                         "  🔒");
+
+            await WaitForAsync(() => atBob.Count == 5);
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            var received = atBob.ToArray();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(received[0].Text,        Is.EqualTo("by command"));
+                Assert.That(received[1].Text,        Does.Contain("the answer"));
+                Assert.That(received[2].Text,        Is.EqualTo("a typed line"));
+                Assert.That(received[3].Text,        Is.EqualTo("a corrected line"));
+                Assert.That(received[4].RetractsId,  Is.EqualTo(received[2].MessageId));
+                Assert.That(sent.Select(message => message.Text), Has.None.Contains("by command").
+                                                                  And.None.Contains("the answer").
+                                                                  And.None.Contains("line"));
+            });
+
+            Assert.That(console.LogOf("bob@localhost").Where(line => line.Contains("  >  ")).Select(line => WithoutIds(line[21..])),
+                        Is.EqualTo(new[] {
+                            ">  me  by command  [id msg, encrypted]",
+                            ">  me  the answer  [id msg, answers msg, encrypted]",
+                            ">  me  a typed line  [id msg, encrypted]",
+                            ">  me  a corrected line  [id msg, corrects msg, encrypted]",
+                            ">  me  took back msg  [retraction, encrypted]"
+                        }));
+
+        }
+
+        #endregion
+
+        #region WhoHasNoOMEMO_IsWrittenToInTheClear_AndThatIsSaid()
+
+        /// <summary>
+        /// Somebody without OMEMO can still be written to, and the line says that it
+        /// went in the clear - to one occupant of a room as well.
+        /// </summary>
+        [Test]
+        public async Task WhoHasNoOMEMO_IsWrittenToInTheClear_AndThatIsSaid()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            var sent = WhatGoesOut();
+
+            await bob.SendMessageAsync(Alice, "the question");
+            await console.ShowsAsync("the question");
+
+            const String none = "  (in the clear: no OMEMO device there";
+
+            await console.TypeAsync("/to bob@localhost",               "Chatting with: bob@localhost");
+            await console.TypeAsync("a typed line",                    $"Sent to bob@localhost{none}");
+            await console.TypeAsync("/re the answer",                  $"Answered to bob@localhost{none}");
+            await console.TypeAsync("/unsay",                          "Taken back (msg-");
+
+            await EnterRoomAsync(console);
+            await console.TypeAsync($"/msg {Room}/bob to one",         "  (in the clear: one occupant of a room");
+
+            await console.TypeAsync("/quit");
+            await console.ExitsAsync();
+
+            var all = sent.Where(message => message.To.StartsWith("bob@") || message.To.StartsWith(Room)).ToArray();
+
+            Assert.That(all, Has.Length.EqualTo(4));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(all[0].Text,                     Is.EqualTo("a typed line"));
+                Assert.That(all[1].Text,                     Does.EndWith("the answer"));
+                Assert.That(all[2].Text,                     Is.EqualTo($"took back {all[1].Id}"));
+                Assert.That((all[3].To, all[3].Text),        Is.EqualTo(($"{Room}/bob", "to one")));
+                Assert.That(console.LogOf("bob@localhost"),  Has.None.Contains("encrypted"));
+            });
+
+        }
+
+        #endregion
+
+        #region WhoHadOMEMO_IsNotWrittenToInTheClearUnasked()
+
+        /// <summary>
+        /// Whose devices are gone all of a sudden, or none of whose is trusted, is
+        /// not written to in the clear instead - until somebody says so.
+        /// </summary>
+        [Test]
+        public async Task WhoHadOMEMO_IsNotWrittenToInTheClearUnasked()
+        {
+
+            await using var bob     = await BobAsync();
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+
+            var device = bob.Omemo!.Identity.DeviceId;
+            var sent   = WhatGoesOut();
+
+            await using var before  = await AliceAsync();
+            await before.TypeAsync("/omemo on",                               "[+] OMEMO on");
+            await before.TypeAsync("/msg bob@localhost while it is there",    "Sent to bob@localhost  🔒");
+            await before.TypeAsync($"/omemo distrust bob@localhost {device}", "Distrusted");
+            await before.TypeAsync("/msg bob@localhost not trusted",          "Not sent: no device of bob@localhost could be given a key.");
+            await before.ShowsAsync("/omemo off bob@localhost has lines go to them in the clear.");
+            await before.TypeAsync("/quit");
+            await before.ExitsAsync();
+
+            await WaitForAsync(() => server.SessionsOf("alice@localhost").Count == 0);
+
+            // Started again, so that the list is asked for and not remembered.
+            Assert.That(await bob.Connection.PublishOmemoDeviceListAsync(new OmemoDeviceList([])), Is.True);
+
+            await using var after   = await ConsoleProcess.LoggedInAsync(server, "alice", Beside: before);
+            await after.ShowsAsync("[+] OMEMO on");
+
+            await after.TypeAsync("/msg bob@localhost gone",              "Not sent: bob@localhost had OMEMO before");
+            await after.TypeAsync("/omemo off bob@localhost",             "Lines to bob@localhost go in the clear");
+            await after.TypeAsync("/msg bob@localhost as asked for",      "Sent to bob@localhost  (in the clear: as asked for");
+            await after.TypeAsync("/omemo on bob@localhost",              "Lines to bob@localhost go encrypted");
+            await after.TypeAsync("/msg bob@localhost gone again",        "Not sent: bob@localhost had OMEMO before");
+            await after.TypeAsync("/quit");
+            await after.ExitsAsync();
+
+            var inTheClear = sent.Where (message => message.To.StartsWith("bob@") && message.Text.Length > 0).
+                                  Select(message => message.Text);
+
+            Assert.That(inTheClear, Has.One.EqualTo("as asked for").
+                                    And.None.Contains("gone").
+                                    And.None.Contains("trusted").
+                                    And.None.Contains("while"));
+
+            Assert.That(after.LogOf("bob@localhost"), Has.None.Contains("gone").And.None.Contains("not trusted"));
 
         }
 

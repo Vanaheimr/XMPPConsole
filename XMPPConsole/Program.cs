@@ -184,6 +184,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
             = new ((room, named) => _lastOwn[room] = (named, MessageType.GroupChat, true));
 
         /// <summary>
+        /// XEP-0384: whether a line to one person goes encrypted.
+        /// </summary>
+        private static readonly LinesToOnePerson _linesToOnePerson
+            = new (person => _client?.Omemo?.KnownDevices().
+                                             Any(device => JID.TryParse(device.BareJid) == person) == true);
+
+        /// <summary>
         /// The rooms to go back into after an outage.
         /// </summary>
         private static readonly RoomsToReturnTo _roomsToReturnTo
@@ -1197,6 +1204,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                            ? _client.Room(everybody)
                            : null;
 
+            if (room is null)
+            {
+
+                if (_client.CurrentChatPartner is JID partner)
+                    await SayToOneAsync(partner, input);
+                else
+                    Console.WriteLine("No recipient set. Use /msg <jid> <message> or /to <jid>");
+
+                return;
+
+            }
+
             // XEP-0384 in a room: encrypted when the room can carry it, in
             // the clear when it cannot - and the line says which of the two
             // it was, exactly as a one-to-one line does. A room can carry it
@@ -1204,69 +1223,124 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
             String? messageId;
             String? inTheClear = null;
 
-            if (room is not null)
+            var why = _client.OmemoEnabled
+                          ? _client.CannotEncryptInRoom(room.Address)
+                          : "this client has no OMEMO";
+
+            if (why is null)
             {
 
-                var why = _client.OmemoEnabled
-                              ? _client.CannotEncryptInRoom(room.Address)
-                              : "this client has no OMEMO";
+                var sent = await _encryptedRoomLines.SayAsync(
+                                     () => _client.SendEncryptedRoomMessageAsync(room.Address, input),
+                                     line => line.MessageId,
+                                     LogOnceNamed(room.Address, input));
 
-                if (why is null)
-                {
+                messageId   = sent.MessageId;
+                inTheClear  = sent.Refusal;
 
-                    var sent = await _encryptedRoomLines.SayAsync(
-                                         () => _client.SendEncryptedRoomMessageAsync(room.Address, input),
-                                         line => line.MessageId,
-                                         LogOnceNamed(room.Address, input));
-
-                    messageId   = sent.MessageId;
-                    inTheClear  = sent.Refusal;
-
-                    // A refusal between the question and the send - somebody
-                    // walked in whose address has not arrived. Not sent in
-                    // the clear behind the writer's back.
-                    if (sent.Refusal is not null)
-                        Console.WriteLine($"  Not sent: {sent.Refusal}");
-
-                }
-
-                else
-                {
-                    messageId   = await ThroughRoomAsync(room.Address, input, null,
-                                                         () => _client.SendRoomMessageAsync(room.Address, input),
-                                                         id => id);
-                    inTheClear  = why;
-                }
+                // A refusal between the question and the send - somebody
+                // walked in whose address has not arrived. Not sent in
+                // the clear behind the writer's back.
+                if (sent.Refusal is not null)
+                    Console.WriteLine($"  Not sent: {sent.Refusal}");
 
             }
 
             else
-                messageId = await _client.SendMessageAsync(input);
-
-            if (messageId == null)
             {
-                if (inTheClear is null)
-                    Console.WriteLine("No recipient set. Use /msg <jid> <message> or /to <jid>");
+                messageId   = await ThroughRoomAsync(room.Address, input, null,
+                                                     () => _client.SendRoomMessageAsync(room.Address, input),
+                                                     id => id);
+                inTheClear  = why;
             }
-            else
-            {
 
-                var to = _client.CurrentChatPartner!.Value;
+            if (messageId is null)
+                return;
 
-                NoteOwnLine(to, messageId);
+            var to = _client.CurrentChatPartner!.Value;
 
-                Console.WriteLine($"  → Sent to {GetShortJid(to)}" +
-                                  (room is null      ? ""
-                                 : inTheClear is null ? "  🔒"
-                                 :                      $"  (in the clear: {inTheClear})"));
+            // Logged when the room hands it back.
+            NoteOwnLine(to, messageId);
 
-                // In a room: when the room hands it back.
-                if (room is null)
-                    LogOwn(to, input, ChatLogNotes.Of(messageId, null, PrivatelyTo(to)));
-
-            }
+            Console.WriteLine($"  → Sent to {GetShortJid(to)}" +
+                              (inTheClear is null ? "  🔒"
+                             :                      $"  (in the clear: {inTheClear})"));
 
         }
+
+        /// <summary>
+        /// Says something to one person, or to one occupant of a room - encrypted
+        /// where OMEMO is on and they have it.
+        /// </summary>
+        private static async Task SayToOneAsync(JID To, String Text)
+        {
+
+            var client  = _client!;
+            var sent    = await ToOneAsync(To,
+                                           () =>       client.SendEncryptedMessageAsync(To, Text),
+                                           async () => await client.SendMessageAsync(To, Text));
+
+            if (!WentOut(sent, To))
+                return;
+
+            NoteOwnLine(To, sent.MessageId, Encrypted: sent.Encrypted);
+
+            Console.WriteLine($"  → Sent to {GetShortJid(To)}{HowItWent(sent)}");
+
+            LogOwn(To, Text, ChatLogNotes.Of(sent.MessageId, null, PrivatelyTo(To), sent.Encrypted ? "encrypted" : null));
+
+        }
+
+        /// <summary>
+        /// Sends something to one person by the rule of <see cref="LinesToOnePerson"/>
+        /// - and in the clear, as ever, while OMEMO is off.
+        /// </summary>
+        private static async Task<LineToOnePerson> ToOneAsync(JID                    To,
+                                                              Func<Task<OmemoSent>>  Encrypted,
+                                                              Func<Task<String?>>    InTheClear,
+                                                              Boolean                OrNotAtAll = false)
+
+            => _client!.OmemoEnabled || OrNotAtAll
+                   ? await _linesToOnePerson.SayAsync(To,
+                                                      Encrypted,
+                                                      InTheClear,
+                                                      PrivatelyTo(To) is not null         ? OneOccupant
+                                                    : _client.Room(To.Bare) is not null ? "that is a room and not a person"
+                                                    :                                     null,
+                                                      OrNotAtAll)
+                   : new (await InTheClear(), false, null, null, []);
+
+        private const String OneOccupant = "one occupant of a room cannot be written to encrypted";
+
+        /// <summary>
+        /// Says who cannot read it, and why nothing went when nothing did.
+        /// </summary>
+        /// <returns>Whether it went out.</returns>
+        private static Boolean WentOut(LineToOnePerson Sent, JID To, Boolean OrNotAtAll = false)
+        {
+
+            if (Sent.NotSent is not null)
+                Console.WriteLine($"[!] Not sent: {Sent.NotSent}");
+
+            foreach (var u in Sent.Skipped)
+                Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
+
+            // Not where it would not help: an answer to an encrypted line never goes
+            // in the clear.
+            if (Sent.NotSent is not null && !OrNotAtAll)
+                Console.WriteLine($"    /omemo off {To.Bare} has lines go to them in the clear.");
+
+            return Sent.NotSent is null;
+
+        }
+
+        /// <summary>
+        /// Behind a line that went to one person: the lock, or why there is none.
+        /// </summary>
+        private static String HowItWent(LineToOnePerson Sent)
+            => Sent.Encrypted              ? "  🔒"
+             : Sent.InTheClear is not null ? $"  (in the clear: {Sent.InTheClear})"
+             :                               "";
 
         private static async Task ProcessCommandAsync(string input, CancellationToken ct)
         {
@@ -1301,12 +1375,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                     }
                     else
                     {
-                        var recipient  = JID.Parse(msgParts[0]);
-                        var sentId     = await client.SendMessageAsync(recipient, msgParts[1]);
-
-                        NoteOwnLine(recipient, sentId);
-                        Console.WriteLine($"  → Sent to {GetShortJid(recipient)}");
-                        LogOwn(recipient, msgParts[1], ChatLogNotes.Of(sentId, null, PrivatelyTo(recipient)));
+                        await SayToOneAsync(JID.Parse(msgParts[0]), msgParts[1]);
                     }
                     break;
 
@@ -1761,37 +1830,31 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
             }
 
-            // One to one by the rule a line there follows: in the clear unless
-            // asked otherwise - and a line that arrived encrypted asks otherwise.
-            else if (encrypted)
+            // One to one by the rule a line there follows - and what arrived
+            // encrypted is answered encrypted or not at all.
+            else
             {
 
-                var sent = await client.SendEncryptedReplyAsync(answered.From,
-                                                                args,
-                                                                replyToId,
-                                                                replyToAuthor:  answered.From,
-                                                                quotedText:     answered.Text);
+                var sent = await ToOneAsync(answered.From,
+                                            () =>       client.SendEncryptedReplyAsync(answered.From,
+                                                                                       args,
+                                                                                       replyToId,
+                                                                                       replyToAuthor:  answered.From,
+                                                                                       quotedText:     answered.Text),
+                                            async () => await client.ReplyToAsync(answered, args),
+                                            OrNotAtAll: encrypted);
 
-                // Reported the way /omemo on reports a send, and for its reason:
-                // an answer nobody can open is not to be passed off as an answer.
-                // It did not go out either, so nothing below is true of it - not
-                // the lock, and not the line it would be shown as answering.
-                if (!sent.Readable)
-                    Console.WriteLine(NotSentEncrypted(sent, answered.From.Bare.ToString()));
-
-                foreach (var u in sent.Skipped)
-                    Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
-
-                if (!sent.Readable)
+                // An answer nobody can open is not to be passed off as an answer. It
+                // did not go out either, so nothing below is true of it - not the
+                // lock, and not the line it would be shown as answering.
+                if (!WentOut(sent, answered.From, OrNotAtAll: encrypted))
                     return;
 
-                sealedUp  = true;
-                sentAs    = sent.MessageId;
+                sealedUp    = sent.Encrypted;
+                inTheClear  = sent.InTheClear;
+                sentAs      = sent.MessageId;
 
             }
-
-            else
-                sentAs = await client.ReplyToAsync(answered, args);
 
             NoteOwnLine(answered.Type == MessageType.GroupChat ? answered.From.Bare : answered.From,
                         sentAs,
@@ -1923,7 +1986,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
             var inTheClear = !encrypted                         ? null
                            : !client.OmemoEnabled               ? "this client has no OMEMO"
                            : room is JID everybody              ? client.CannotEncryptInRoom(everybody)
-                           : PrivatelyTo(partner) is not null   ? "one occupant of a room cannot be written to encrypted"
+                           : PrivatelyTo(partner) is not null   ? OneOccupant
                            :                                      null;
 
             var sealedUp   = encrypted && inTheClear is null;
@@ -3499,7 +3562,8 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         /// <summary>
         /// XEP-0384: <c>/omemo on</c>, <c>/omemo fingerprints</c>,
-        /// <c>/omemo trust &lt;jid&gt; &lt;device&gt;</c> and
+        /// <c>/omemo trust &lt;jid&gt; &lt;device&gt;</c>,
+        /// <c>/omemo off &lt;jid&gt;</c> and
         /// <c>/omemo on &lt;jid&gt; &lt;text&gt;</c>.
         /// </summary>
         private static async Task ProcessOmemoCommandAsync(String args)
@@ -3576,6 +3640,32 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
                 }
 
+                // For one person and for this session. The keys stay, and so does
+                // what arrives encrypted.
+                case "off" when parts.Length == 2:
+                {
+                    var person = JID.Parse(parts[1]).Bare;
+                    _linesToOnePerson.LetGoInTheClear(person);
+                    Console.WriteLine($"[*] Lines to {person} go in the clear until this console ends, or /omemo on {person}");
+                    return;
+                }
+
+                case "on" when parts.Length == 2:
+                {
+
+                    if (!client.OmemoEnabled)
+                    {
+                        Console.WriteLine("[!] /omemo on first.");
+                        return;
+                    }
+
+                    var person = JID.Parse(parts[1]).Bare;
+                    _linesToOnePerson.EncryptAgain(person);
+                    Console.WriteLine($"[*] Lines to {person} go encrypted where they have OMEMO.");
+                    return;
+
+                }
+
                 case "fingerprints" or "fp":
                 {
 
@@ -3636,8 +3726,10 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                 }
 
                 default:
-                    Console.WriteLine("/omemo on                        switch OMEMO on");
-                    Console.WriteLine("/omemo on <jid> <text>           send encrypted");
+                    Console.WriteLine("/omemo on                        switch OMEMO on - lines go encrypted to whoever has it");
+                    Console.WriteLine("/omemo on <jid> <text>           send encrypted, or not at all");
+                    Console.WriteLine("/omemo off <jid>                 lines to them in the clear, for this session");
+                    Console.WriteLine("/omemo on <jid>                  and encrypted again");
                     Console.WriteLine("/omemo fingerprints              show the own and the known ones");
                     Console.WriteLine("/omemo trust <jid> <device>      confirm a device");
                     Console.WriteLine("/omemo distrust <jid> <device>   refuse a device");
@@ -3746,8 +3838,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         private static String NotSentEncrypted(OmemoSent sent, String to)
 
             => sent.NoOmemoThere
-                   ? $"[!] Not sent: {to} publishes no OMEMO device this client can " +
-                      "write to - none at all, or only the older OMEMO."
+                   ? $"[!] Not sent: {LinesToOnePerson.NoDeviceOf(JID.Parse(to))}"
                    : $"[!] Not sent: no device of {to} could be given a key.";
 
         private static String Symbol(OmemoTrust trust)
@@ -5314,7 +5405,8 @@ Connection:
   /ping [jid]     send a ping (XEP-0199)
   /sm [on|off]    stream management (XEP-0198, experimental)
   /csi [active|inactive]  client state indication (XEP-0352)
-  /omemo …        end-to-end encryption (XEP-0384), /omemo for the help
+  /omemo …        end-to-end encryption (XEP-0384), /omemo for the help. Once it
+                  is on, lines go encrypted to whoever has it
   /keepalive [s]  show or set the keepalive interval
   /who            show the status
   /carbons        message carbons status

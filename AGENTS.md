@@ -18,6 +18,7 @@ The program is in `XMPPConsole/`, its tests in `XMPPConsole.Tests/`.
 | Rooms to go back into, and rooms we were put out of | `RoomsToReturnTo.cs` |
 | Whether being out of a room means thrown out, and what it is called | `RoomDeparture.cs` |
 | Our own encrypted lines, back from a room | `EncryptedRoomLines.cs` |
+| Whether a line to one person goes encrypted, in the clear, or not at all | `LinesToOnePerson.cs` |
 | Where the OMEMO identity is kept, and by whom | `OmemoStorePath.cs` |
 | The chat log, its paths, its notes in brackets, and shared files | `ChatLogs/` |
 | The one door to the screen, and the line being typed | `ConsoleUI/` |

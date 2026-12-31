@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **163 of
-163, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **173 of
+173, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -744,7 +744,9 @@ subscribes, the second who subscribes to a node of your own.
 ```
 /omemo on                       switch OMEMO on for this account - from then on it is
                                 on at every start
-/omemo on <jid> <text>          send an encrypted message
+/omemo on <jid> <text>          send an encrypted message, or none at all
+/omemo off <jid>                lines to this person in the clear, for this session
+/omemo on <jid>                 and encrypted again
 /omemo fingerprints             own and known fingerprints (alias: fp)
 /omemo trust <jid> <device>     confirm a device
 /omemo distrust <jid> <device>  refuse a device
@@ -908,12 +910,40 @@ over another channel, never over the one you are securing. `/omemo trust` and
 `/omemo distrust` record the decision; devices you have not decided on stay
 marked `?`.
 
+**With OMEMO on, a line to one person goes encrypted** — typed, by `/msg` or as an
+answer with `/re` — and carries a lock. Until recently only `/omemo on <jid>
+<text>` encrypted, and everything else went in the clear without a word about it.
+Who has no OMEMO can still be written to, and the line says what that means:
+
+```
+  → Sent to bob@example.org  🔒
+  → Sent to carol@example.org  (in the clear: no OMEMO device there this client can write to)
+```
+
+**That takes an answer, and not the lack of one.** Only when the server of the
+other side says that there is no device does a line go in the clear. When it does
+not answer, when a key has changed, when no device is trusted, or when somebody
+who had OMEMO before is suddenly said to have none, nothing is sent and the
+console says why: otherwise whoever sits on the way decides that the next line is
+readable. What this cannot notice is a server that lies about somebody never
+written to encrypted before — the line says that it went in the clear, and that is
+all there is to go by.
+
+`/omemo off <jid>` is the way out where it really is wanted: lines to that person
+go in the clear until the console ends, or until `/omemo on <jid>`. It changes
+nothing about an answer to a line that arrived encrypted, which quotes that line
+and goes encrypted or not at all, nor about `/send -e` and `/omemo on <jid>
+<text>`, which do the same. A file sent **without** `-e` is not encrypted, and
+neither is the message about it.
+
+One occupant of a room cannot be written to encrypted, because the room hands out
+a nickname and not an address; the line says that too.
+
 When an encrypted message cannot reach a device, the console names it and says
 why — a sender who does not learn of it takes their conversation for held. And
 it keeps two cases apart that look alike: one device of four missing is a
-message that arrived, **none of three is a message that went out and nobody can
-open**. The second is what writing to somebody who does not do OMEMO at all
-looks like, and it gets a line of its own rather than the arrow that means sent.
+message that arrived, none of three is one that nobody could open, and that one is
+**not sent**.
 
 **A device that has written before and turns up with a different identity key
 gets its message refused, and the console says so** — naming the fingerprint on
@@ -997,6 +1027,7 @@ XMPPConsole/                             the console application
 ├── RoomsToReturnTo.cs                   rooms to go back into, and rooms we were put out of
 ├── RoomDeparture.cs                     out of a room: thrown out, or is there a way back
 ├── EncryptedRoomLines.cs                our own encrypted lines, back from a room
+├── LinesToOnePerson.cs                  to one person: encrypted, in the clear, or not at all
 ├── OmemoStorePath.cs                    where the OMEMO identity is kept, and by whom
 ├── ChatLogs/
 │   ├── ChatLogPaths.cs                  a JID as a directory name
@@ -1065,6 +1096,7 @@ there were more.
 | `EndpointPolicyTests` | Which endpoints are opened at all? `ws://` is refused unless `--insecure` says otherwise, which is one comparison and exactly the kind of thing that stays silently correct until the day it is silently not |
 | `OmemoStorePathTests` | Where does the OMEMO identity lie, is an existing one never overwritten, and do two consoles never share one? |
 | `EncryptedRoomLinesTests` | What is a line that comes back unreadable from a room, and what only the taking back of one? |
+| `LinesToOnePersonTests` | When does a line to one person go encrypted, when in the clear, and when not at all? |
 | `ConnectionNotesTests` | What is said about a connection that comes and goes, and does a long outage leave the log readable? |
 | `RoomsToReturnToTests` | Which rooms does the console go back into after an outage, how often does it ask, and what of the history is only a repetition? |
 | `RoomDepartureTests` | Which of the numbers beside a departure mean that somebody wanted us out, and what is it called when there is none? |
