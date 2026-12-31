@@ -1950,7 +1950,13 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                 // Told apart, because they are fixed in different places: a refusal
                 // came from the service over XMPP, a status came from the HTTP end
                 // of it, and neither means the other.
-                Console.WriteLine(sent.Upload.Refusal    is not null ? $"Refused: {sent.Upload.Refusal}"
+                //
+                // An address and still nothing sent: a file that was encrypted and
+                // would be fetched over http. The key travels on the address, so
+                // none was made for it.
+                Console.WriteLine(sent.Upload.Url        is not null ? "Not sent: this server hands files out over http, and an address in the clear " +
+                                                                       "would give the key away. The file is up, encrypted, and nobody was told where."
+                                : sent.Upload.Refusal    is not null ? $"Refused: {sent.Upload.Refusal}"
                                 : sent.Upload.HttpStatus is not null ? $"The upload was refused with HTTP {(Int32) sent.Upload.HttpStatus}"
                                 : "Nothing was sent, and the service said nothing either.");
 

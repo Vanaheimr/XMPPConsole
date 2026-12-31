@@ -1258,14 +1258,214 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
-        #region AFile_CanBeTakenBack()
+        #region (private) FilesAreFetchedOverHTTPS() / NoKeyIn(Texts)
+
+        /// <summary>
+        /// Has the upload service name an https address to fetch a file from, as
+        /// a real one does. Only on such an address goes a key.
+        /// </summary>
+        /// <remarks>
+        /// The server here speaks http, and a certificate of its own the console
+        /// would not trust. So the file is put where the server says, and only the
+        /// address to fetch it from is another. The answer is given before the
+        /// server gives its own, and the first one counts.
+        /// </remarks>
+        private void FilesAreFetchedOverHTTPS()
+            => server.OnStanzaReceived += async (_, _, session, frame, _) =>
+               {
+
+                   if (!frame.Contains("<iq") || !frame.Contains("<request") || !frame.Contains("urn:xmpp:http:upload:0"))
+                       return;
+
+                   var stanza  = XElement.Parse(frame);
+                   var answer  = server.Upload!.Answer(frame,
+                                                       stanza.Attribute("id")!.  Value,
+                                                       stanza.Attribute("type")!.Value,
+                                                       session.FullJid?.ToString())!;
+
+                   await session.SendAsync(answer.Replace("<get url='http://", "<get url='https://"));
+
+               };
+
+        /// <summary>
+        /// The key of an encrypted file travels in its address, and is nowhere
+        /// to be read afterwards.
+        /// </summary>
+        private static void NoKeyIn(ConsoleProcess Console, String LogOf, String Address)
+        {
+
+            var key = new Uri(Address).Fragment.TrimStart('#');
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Address,                                    Does.StartWith("aesgcm://"));
+                Assert.That(key,                                        Has.Length.EqualTo(88));
+                Assert.That(Console.Shown,                              Does.Not.Contain(key), "On the screen.");
+                Assert.That(String.Join('\n', Console.LogOf(LogOf)),    Does.Not.Contain(key), "In the log.");
+            });
+
+        }
+
+        #endregion
+
+        #region AFile_CanBeTakenBack(Option)
 
         /// <summary>
         /// A file is something said as well: taken back is the file, and not the
-        /// line before it.
+        /// line before it - encrypted or not.
+        /// </summary>
+        [TestCase("")]
+        [TestCase("-e ")]
+        public async Task AFile_CanBeTakenBack(String Option)
+        {
+
+            FilesAreFetchedOverHTTPS();
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            var sent = WhatGoesOut();
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
+                await console.TypeAsync("a line to be kept",      "Sent to bob@localhost");
+                await console.TypeAsync($"/send {Option}{file}",  "Sent.");
+                await console.TypeAsync("/unsay",                 "Taken back");
+                await console.TypeAsync("/unsay",                 "Nothing has gone out here");
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                var all = sent.ToArray();
+
+                Assert.That(all, Has.Length.EqualTo(3));
+                Assert.That(all[2].Text, Is.EqualTo($"took back {all[1].Id}"));
+
+                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"), 1);
+
+                if (Option.Length > 0)
+                    NoKeyIn(console, "bob@localhost", all[1].Text);
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region AnEncryptedFile_IsTakenBackAsItWentOut()
+
+        /// <summary>
+        /// Encrypted is the file and not the message about it. So after an
+        /// encrypted line it is the file that is taken back, and in the clear, as
+        /// it was said - to one person and in a room.
         /// </summary>
         [Test]
-        public async Task AFile_CanBeTakenBack()
+        public async Task AnEncryptedFile_IsTakenBackAsItWentOut()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            FilesAreFetchedOverHTTPS();
+
+            using var handedBack = RoomHandsBack();
+            await EnterRoomAsync(console, NamesItsOccupants: true);
+
+            var sent = WhatGoesOut();
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                // In the room, where the encrypted line comes back without a trace
+                // on the screen: what bob says after it is shown after that.
+                await console.TypeAsync("a secret",          $"Sent to {Room}  🔒");
+                Assert.That(await handedBack.WaitAsync(TimeSpan.FromSeconds(20)), Is.True, "Nothing reached the room.");
+                await RoomSaysAsync("bob", "a marker");
+                await console.ShowsAsync("a marker");
+
+                await console.TypeAsync($"/send -e {file}",  "[encrypted file] ");
+                await console.TypeAsync("/unsay",            "Taken back (room-2)");
+                await console.TypeAsync("/unsay",            "Nothing has gone out here");
+
+                // And with one person.
+                await console.TypeAsync("/omemo on bob@localhost another secret",  "encrypted to bob@localhost");
+                await console.TypeAsync("/to bob@localhost",                       "Chatting with: bob@localhost");
+                await console.TypeAsync($"/send -e {file}",                        "Sent.");
+                await console.TypeAsync("/unsay",                                  "Taken back (msg-");
+                await console.TypeAsync("/unsay",                                  "Nothing has gone out here");
+
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                // A retraction in the envelope would not be one from outside.
+                var files     = sent.Where(message => message.Text.StartsWith("aesgcm://")).ToArray();
+                var takenBack = sent.Where(message => message.Text.StartsWith("took back")).
+                                     Select(message => (message.To, message.Type, message.Text));
+
+                Assert.That(files.Select(message => (message.To, message.Type)),
+                            Is.EqualTo(new[] { (Room, "groupchat"), ("bob@localhost", "chat") }));
+
+                Assert.That(takenBack,
+                            Is.EqualTo(new[] {
+                                (Room,             "groupchat",  "took back room-2"),
+                                ("bob@localhost",  "chat",       $"took back {files[1].Id}")
+                            }));
+
+                var name = Path.GetFileName(file);
+
+                Assert.That(console.LogOf(Room).Where(line => !line.Contains("a marker")).Select(line => WithoutIds(line[21..])),
+                            Is.EqualTo(new[] {
+                                ">  me  a secret  [id room-1, sent as msg, encrypted]",
+                                $"@  {Room}  sent: {name}  (4 bytes, encrypted)  [id room-2, sent as msg]",
+                                ">  me  took back room-2  [retraction]"
+                            }));
+
+                Assert.That(console.LogOf("bob@localhost").Select(line => WithoutIds(line[21..])),
+                            Is.EqualTo(new[] {
+                                ">  me  another secret  [id msg, encrypted]",
+                                $"@  bob@localhost  sent: {name}  (4 bytes, encrypted)  [id msg]",
+                                ">  me  took back msg  [retraction]"
+                            }));
+
+                EveryReferenceLeadsToALine(console.LogOf(Room),             1);
+                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"),  1);
+
+                NoKeyIn(console, Room,             files[0].Text);
+                NoKeyIn(console, "bob@localhost",  files[1].Text);
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region AnEncryptedFileWithoutHTTPS_IsNotSent()
+
+        /// <summary>
+        /// Where files are fetched over http, no key goes on their address. The
+        /// file is up by then and nobody is told, which is said - and what is taken
+        /// back is the line before, the last thing that did go out.
+        /// </summary>
+        [Test]
+        public async Task AnEncryptedFileWithoutHTTPS_IsNotSent()
         {
 
             await using var console  = await AliceAsync();
@@ -1280,19 +1480,18 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 await File.WriteAllTextAsync(file, "four");
 
                 await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
-                await console.TypeAsync("a line to be kept",  "Sent to bob@localhost");
-                await console.TypeAsync($"/send {file}",      "Sent.");
+                await console.TypeAsync("the line before",    "Sent to bob@localhost");
+                await console.TypeAsync($"/send -e {file}",   "Not sent: this server hands files out over http");
                 await console.TypeAsync("/unsay",             "Taken back");
-                await console.TypeAsync("/unsay",             "Nothing has gone out here");
                 await console.TypeAsync("/quit");
                 await console.ExitsAsync();
 
                 var all = sent.ToArray();
 
-                Assert.That(all, Has.Length.EqualTo(3));
-                Assert.That(all[2].Text, Is.EqualTo($"took back {all[1].Id}"));
+                Assert.That(all.Select(message => message.Text),
+                            Is.EqualTo(new[] { "the line before", $"took back {all[0].Id}" }));
 
-                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"), 1);
+                Assert.That(console.LogOf("bob@localhost"), Has.None.Contains(Path.GetFileName(file)));
 
             }
             finally
@@ -1359,14 +1558,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
-        #region AFileForOne_StaysPrivate()
+        #region AFileForOne_StaysPrivate(Option, Size)
 
         /// <summary>
         /// The same for a file.
         /// </summary>
-        [Test]
-        public async Task AFileForOne_StaysPrivate()
+        [TestCase("",     "4 bytes")]
+        [TestCase("-e ",  "4 bytes, encrypted")]
+        public async Task AFileForOne_StaysPrivate(String Option, String Size)
         {
+
+            FilesAreFetchedOverHTTPS();
 
             await using var console = await AliceAsync();
 
@@ -1379,16 +1581,21 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
                 await File.WriteAllTextAsync(file, "four");
                 await EnterRoomAsync(console);
 
-                await console.TypeAsync($"/to {Room}/bob",  $"Chatting with: {Room}/bob");
-                await console.TypeAsync($"/send {file}",    "Sent.");
-                await console.TypeAsync("/unsay",           "Taken back (msg-");
+                await console.TypeAsync($"/to {Room}/bob",        $"Chatting with: {Room}/bob");
+                await console.TypeAsync($"/send {Option}{file}",  "Sent.");
+                await console.TypeAsync("/unsay",                 "Taken back (msg-");
                 await console.TypeAsync("/quit");
                 await console.ExitsAsync();
 
                 Assert.That(sent.Select(message => (message.To, message.Type)),
                             Is.EqualTo(new[] { ($"{Room}/bob", "chat"), ($"{Room}/bob", "chat") }));
 
-                Assert.That(console.LogOf(Room), Has.One.Match($"sent: {Path.GetFileName(file)}  \\(4 bytes\\)  \\[id [^,]+, privately to bob\\]$"));
+                Assert.That(console.LogOf(Room), Has.One.Match($"sent: {Path.GetFileName(file)}  \\({Size}\\)  \\[id [^,]+, privately to bob\\]$"));
+
+                Assert.That(sent.Last().Text, Is.EqualTo($"took back {sent.First().Id}"));
+
+                if (Option.Length > 0)
+                    NoKeyIn(console, Room, sent.First().Text);
 
             }
             finally

@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **150 of
-150, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **154 of
+154, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -74,7 +74,10 @@ presentation.
   subscribers and access models, and answer subscription requests (XEP-0060).
 - **Files.** `/send <path>` puts a file on the server's upload service
   (XEP-0363) and sends the address; `/send -e <path>` encrypts it first
-  (XEP-0454), and then the storage host holds bytes it cannot read. The limit
+  (XEP-0454), and then the storage host holds bytes it cannot read. The key
+  travels in the address, and that message is not encrypted: whoever carries it
+  can read the file. Where files are handed out over plain http, `-e` sends
+  nothing and says so. The limit
   the service announces is asked for *before* the file is read from disk, so a
   refusal does not arrive after the reading. An incoming file is shown as one
   rather than as the address it is, and fetched into the archive when
@@ -479,7 +482,9 @@ the reflection and not from the send. An **encrypted** line comes back
 unreadable, and only its name is taken from it.
 
 A file is something said as well, and what is taken back then is the message
-about it — the file stays with the storage service. One occupant of a room is a
+about it — the file stays with the storage service. `/send -e` encrypts the file
+and not that message, so after one the request goes in the clear too, even where
+the line before went encrypted. One occupant of a room is a
 conversation of their own: after `/to room@service/nick` everything typed goes to
 that one alone, and `/unsay` takes back what was said to them. In the room itself
 it takes back what was said to everybody, whatever was whispered since.
