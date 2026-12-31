@@ -1861,8 +1861,14 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
         /// bytes it cannot read. What that buys is written out in the answer rather
         /// than assumed, because <c>aesgcm://</c> looks like more than it is: the
         /// key travels in the URL to whoever gets the message, so whoever can read
-        /// the message can read the file. It is the host that is shut out, not the
-        /// conversation.
+        /// the message can read the file.
+        ///
+        /// <b>So with OMEMO on, that message goes encrypted as well, or not at
+        /// all</b> - it used to go in the clear, in an encrypted room too, and the
+        /// server carrying it could read the file. Only where nothing can be
+        /// encrypted does it still go in the clear, and then the answer says so:
+        /// without OMEMO, in a room that does not name everybody, and to one
+        /// occupant alone.
         /// </remarks>
         private static async Task ProcessSendFileCommandAsync(String args)
         {
@@ -1928,9 +1934,51 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
             var room = EverybodyInRoom(partner);
             var type = room is null ? MessageType.Chat : MessageType.GroupChat;
 
-            // Encrypted is the file and not the message about it, so a room hands
-            // that one back readable as well.
-            var sent = await ThroughRoomAsync(
+            // Why the key of an encrypted file has to go in the clear, or null
+            // when it does not.
+            var inTheClear = !encrypted                         ? null
+                           : !client.OmemoEnabled               ? "this client has no OMEMO"
+                           : room is JID everybody              ? client.CannotEncryptInRoom(everybody)
+                           : PrivatelyTo(partner) is not null   ? "one occupant of a room cannot be written to encrypted"
+                           :                                      null;
+
+            var sealedUp   = encrypted && inTheClear is null;
+            var notSent    = (String?) null;
+
+            FileSent sent;
+
+            if (sealedUp && room is JID sealedRoom)
+            {
+
+                var when    = DateTime.Now;
+                var inRoom  = await _encryptedRoomLines.SayAsync(
+                                        () => client.SendOmemoRoomFileAsync(sealedRoom, content, file.Name),
+                                        outcome => outcome.MessageId,
+                                        (sentAs, named) => _chatLog?.Media(sealedRoom.Bare.ToString(), when, what,
+                                                                           ChatLogNotes.Of(named, sentAs, null, "encrypted")));
+
+                sent     = new FileSent(inRoom.Upload, inRoom.MessageId);
+                notSent  = inRoom.Message?.Refusal is String refusal ? $"Not sent: {refusal}" : null;
+
+            }
+
+            else if (sealedUp)
+            {
+
+                var toOne   = await client.SendOmemoFileAsync(partner, content, file.Name);
+
+                sent     = new FileSent(toOne.Upload, toOne.MessageId);
+                notSent  = toOne.Message is { Readable: false } nobody ? NotSentEncrypted(nobody, partner.Bare.ToString()) : null;
+
+                foreach (var u in toOne.Message?.Skipped ?? [])
+                    Console.WriteLine($"    ✗ {u.Jid}/{u.DeviceId}: {u.Reason}");
+
+            }
+
+            // In the clear a room hands it back readable, whether the file is
+            // encrypted or not.
+            else
+                sent = await ThroughRoomAsync(
                                  room,
                                  what,
                                  null,
@@ -1943,6 +1991,20 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                                  outcome => outcome.MessageId,
                                  IsFile: true
                              );
+
+            // The message could not be encrypted. Not the same one in the clear:
+            // it is the message that carries the key.
+            if (notSent is not null)
+            {
+
+                Console.WriteLine(notSent);
+
+                if (sent.Upload.Uploaded)
+                    Console.WriteLine("The file is up, encrypted, and nobody was told where.");
+
+                return;
+
+            }
 
             if (!sent.Sent)
             {
@@ -1967,17 +2029,17 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
             }
 
-            NoteOwnLine(partner, sent.MessageId);
+            NoteOwnLine(partner, sent.MessageId, Encrypted: sealedUp);
 
             // In a room: when the room hands it back.
             if (room is null)
                 _chatLog?.Media(partner.Bare.ToString(), DateTime.Now, what,
-                                ChatLogNotes.Of(sent.MessageId, null, PrivatelyTo(partner)));
+                                ChatLogNotes.Of(sent.MessageId, null, PrivatelyTo(partner), sealedUp ? "encrypted" : null));
 
-            Console.WriteLine(encrypted
-                                  ? $"Sent. The service is holding bytes it cannot read; whoever can read " +
-                                     "the message can read the file."
-                                  : "Sent.");
+            Console.WriteLine(sealedUp   ? "Sent.  🔒  Neither the storage nor a server on the way can read the file."
+                            : encrypted  ? $"Sent.  (its key in the clear: {inTheClear})  The storage is holding bytes it cannot " +
+                                            "read; a server that carries the message can read the file."
+                            :              "Sent.");
 
         }
 
@@ -5218,7 +5280,8 @@ Messages:
   /nick <name>       a different name in this room
   /topic [text]      the subject of this room
   /history [count]   what was said before, out of the archive (XEP-0313)
-  /send [-e] <path>  send a file; -e encrypts it first (XEP-0363, XEP-0454)
+  /send [-e] <path>  send a file; -e encrypts it first (XEP-0363, XEP-0454),
+                     and with OMEMO on the message that carries its key too
   /avatar <path>     publish a picture; /avatar off takes it down;
                      /avatar <jid> fetches somebody else's (XEP-0084)
   /invite <jid> [reason]   ask somebody into this room

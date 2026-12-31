@@ -1360,15 +1360,19 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
-        #region AnEncryptedFile_IsTakenBackAsItWentOut()
+        #region WithOMEMO_TheKeyOfAFileTravelsEncrypted()
 
         /// <summary>
-        /// Encrypted is the file and not the message about it. So after an
-        /// encrypted line it is the file that is taken back, and in the clear, as
-        /// it was said - to one person and in a room.
+        /// The key of an encrypted file is in the message about it. With OMEMO on,
+        /// that one goes encrypted too and is taken back encrypted - to one person
+        /// and in a room.
         /// </summary>
+        /// <remarks>
+        /// It went in the clear, in an encrypted room as well, and the server that
+        /// carried it could read the file.
+        /// </remarks>
         [Test]
-        public async Task AnEncryptedFile_IsTakenBackAsItWentOut()
+        public async Task WithOMEMO_TheKeyOfAFileTravelsEncrypted()
         {
 
             await using var console  = await AliceAsync();
@@ -1379,8 +1383,105 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
             FilesAreFetchedOverHTTPS();
 
+            var atBob = new ConcurrentQueue<XMPPMessage>();
+            bob.OnEncryptedMessage += (_, _, message, _, _) => { atBob.Enqueue(message); return Task.CompletedTask; };
+
+            var frames = new ConcurrentQueue<String>();
+            server.OnStanzaReceived += (_, _, _, frame, _) => { frames.Enqueue(frame); return Task.CompletedTask; };
+
             using var handedBack = RoomHandsBack();
             await EnterRoomAsync(console, NamesItsOccupants: true);
+
+            // An encrypted line comes back without a trace on the screen. What bob
+            // says after it is shown after it was seen to.
+            async Task CameBackAsync(String Marker)
+            {
+                Assert.That(await handedBack.WaitAsync(TimeSpan.FromSeconds(20)), Is.True, "Nothing reached the room.");
+                await RoomSaysAsync("bob", Marker);
+                await console.ShowsAsync(Marker);
+            }
+
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                await console.TypeAsync("a secret",          $"Sent to {Room}  🔒");
+                await CameBackAsync("marker one");
+                await console.TypeAsync($"/send -e {file}",  "Sent.  🔒");
+                await CameBackAsync("marker two");
+                await console.TypeAsync("/unsay",            "Taken back (room-2)  🔒");
+                await CameBackAsync("marker three");
+                await console.TypeAsync("/unsay",            "Nothing has gone out here");
+
+                await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
+                await console.TypeAsync("a line before",      "Sent to bob@localhost");
+                await console.TypeAsync($"/send -e {file}",   "Sent.  🔒");
+                await console.TypeAsync("/unsay",             "  🔒");
+                await console.TypeAsync("/unsay",             "Nothing has gone out here");
+
+                await WaitForAsync(() => atBob.Count == 2);
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                var received = atBob.ToArray();
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(received[0].IsFile,      Is.True);
+                    Assert.That(received[1].RetractsId,  Is.EqualTo(received[0].MessageId));
+                    Assert.That(frames,                  Has.None.Contains("aesgcm"), "The key went in the clear.");
+                    Assert.That(frames,                  Has.None.Contains("<retract"));
+                });
+
+                NoKeyIn(console, "bob@localhost", received[0].Body);
+
+                var name = Path.GetFileName(file);
+
+                Assert.That(console.LogOf(Room).Where(line => !line.Contains("marker")).Select(line => WithoutIds(line[21..])),
+                            Is.EqualTo(new[] {
+                                ">  me  a secret  [id room-1, sent as msg, encrypted]",
+                                $"@  {Room}  sent: {name}  (4 bytes, encrypted)  [id room-2, sent as msg, encrypted]",
+                                ">  me  took back room-2  [retraction, encrypted]"
+                            }));
+
+                Assert.That(console.LogOf("bob@localhost").Select(line => WithoutIds(line[21..])),
+                            Is.EqualTo(new[] {
+                                ">  me  a line before  [id msg]",
+                                $"@  bob@localhost  sent: {name}  (4 bytes, encrypted)  [id msg, encrypted]",
+                                ">  me  took back msg  [retraction, encrypted]"
+                            }));
+
+                EveryReferenceLeadsToALine(console.LogOf(Room),             1);
+                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"),  1);
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region AKeyNobodyCanBeGiven_IsNotSentInTheClear()
+
+        /// <summary>
+        /// With OMEMO on and nobody there who could read the message, it does not
+        /// go in the clear instead. What is taken back then is the line before.
+        /// </summary>
+        [Test]
+        public async Task AKeyNobodyCanBeGiven_IsNotSentInTheClear()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            FilesAreFetchedOverHTTPS();
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
 
             var sent = WhatGoesOut();
             var file = Path.GetTempFileName();
@@ -1390,68 +1491,122 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
                 await File.WriteAllTextAsync(file, "four");
 
-                // In the room, where the encrypted line comes back without a trace
-                // on the screen: what bob says after it is shown after that.
-                await console.TypeAsync("a secret",          $"Sent to {Room}  🔒");
-                Assert.That(await handedBack.WaitAsync(TimeSpan.FromSeconds(20)), Is.True, "Nothing reached the room.");
-                await RoomSaysAsync("bob", "a marker");
-                await console.ShowsAsync("a marker");
-
-                await console.TypeAsync($"/send -e {file}",  "[encrypted file] ");
-                await console.TypeAsync("/unsay",            "Taken back (room-2)");
-                await console.TypeAsync("/unsay",            "Nothing has gone out here");
-
-                // And with one person.
-                await console.TypeAsync("/omemo on bob@localhost another secret",  "encrypted to bob@localhost");
-                await console.TypeAsync("/to bob@localhost",                       "Chatting with: bob@localhost");
-                await console.TypeAsync($"/send -e {file}",                        "Sent.");
-                await console.TypeAsync("/unsay",                                  "Taken back (msg-");
-                await console.TypeAsync("/unsay",                                  "Nothing has gone out here");
-
+                await console.TypeAsync("/to bob@localhost",  "Chatting with: bob@localhost");
+                await console.TypeAsync("the line before",    "Sent to bob@localhost");
+                await console.TypeAsync($"/send -e {file}",   "nobody was told where");
+                await console.TypeAsync("/unsay",             "Taken back");
                 await console.TypeAsync("/quit");
                 await console.ExitsAsync();
 
-                // A retraction in the envelope would not be one from outside.
-                var files     = sent.Where(message => message.Text.StartsWith("aesgcm://")).ToArray();
-                var takenBack = sent.Where(message => message.Text.StartsWith("took back")).
-                                     Select(message => (message.To, message.Type, message.Text));
+                var all = sent.ToArray();
 
-                Assert.That(files.Select(message => (message.To, message.Type)),
-                            Is.EqualTo(new[] { (Room, "groupchat"), ("bob@localhost", "chat") }));
-
-                Assert.That(takenBack,
-                            Is.EqualTo(new[] {
-                                (Room,             "groupchat",  "took back room-2"),
-                                ("bob@localhost",  "chat",       $"took back {files[1].Id}")
-                            }));
-
-                var name = Path.GetFileName(file);
-
-                Assert.That(console.LogOf(Room).Where(line => !line.Contains("a marker")).Select(line => WithoutIds(line[21..])),
-                            Is.EqualTo(new[] {
-                                ">  me  a secret  [id room-1, sent as msg, encrypted]",
-                                $"@  {Room}  sent: {name}  (4 bytes, encrypted)  [id room-2, sent as msg]",
-                                ">  me  took back room-2  [retraction]"
-                            }));
-
-                Assert.That(console.LogOf("bob@localhost").Select(line => WithoutIds(line[21..])),
-                            Is.EqualTo(new[] {
-                                ">  me  another secret  [id msg, encrypted]",
-                                $"@  bob@localhost  sent: {name}  (4 bytes, encrypted)  [id msg]",
-                                ">  me  took back msg  [retraction]"
-                            }));
-
-                EveryReferenceLeadsToALine(console.LogOf(Room),             1);
-                EveryReferenceLeadsToALine(console.LogOf("bob@localhost"),  1);
-
-                NoKeyIn(console, Room,             files[0].Text);
-                NoKeyIn(console, "bob@localhost",  files[1].Text);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(console.Shown,                         Does.Contain("Not sent: bob@localhost publishes no OMEMO device"));
+                    Assert.That(all.Select(message => message.Text),   Is.EqualTo(new[] { "the line before", $"took back {all[0].Id}" }));
+                    Assert.That(console.LogOf("bob@localhost"),        Has.None.Contains(Path.GetFileName(file)));
+                });
 
             }
             finally
             {
                 File.Delete(file);
             }
+
+        }
+
+        #endregion
+
+        #region WhereNothingCanBeEncrypted_TheKeyGoesInTheClear_AndThatIsSaid()
+
+        /// <summary>
+        /// In a room that does not name everybody, and to one occupant, nothing
+        /// can be encrypted. There the file goes as a line does, and it is said
+        /// what that costs.
+        /// </summary>
+        [Test]
+        public async Task WhereNothingCanBeEncrypted_TheKeyGoesInTheClear_AndThatIsSaid()
+        {
+
+            await using var console = await AliceAsync();
+
+            FilesAreFetchedOverHTTPS();
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            RoomHandsBack();
+            await EnterRoomAsync(console);
+
+            var sent = WhatGoesOut();
+            var file = Path.GetTempFileName();
+
+            try
+            {
+
+                await File.WriteAllTextAsync(file, "four");
+
+                await console.TypeAsync($"/send -e {file}",  "[encrypted file] ");
+                await console.ShowsAsync("Sent.  (its key in the clear: this room is semi-anonymous");
+                await console.TypeAsync("/unsay",            "Taken back (room-1)");
+
+                await console.TypeAsync($"/to {Room}/bob",   $"Chatting with: {Room}/bob");
+                await console.TypeAsync($"/send -e {file}",  "Sent.  (its key in the clear: one occupant");
+                await console.TypeAsync("/unsay",            "Taken back (msg-");
+
+                await console.TypeAsync("/quit");
+                await console.ExitsAsync();
+
+                var all = sent.ToArray();
+
+                Assert.That(all.Select(message => (message.To, message.Type)),
+                            Is.EqualTo(new[] {
+                                (Room,           "groupchat"),
+                                (Room,           "groupchat"),
+                                ($"{Room}/bob",  "chat"),
+                                ($"{Room}/bob",  "chat")
+                            }));
+
+                Assert.That(all[1].Text, Is.EqualTo("took back room-1"));
+                Assert.That(all[3].Text, Is.EqualTo($"took back {all[2].Id}"));
+
+                NoKeyIn(console, Room, all[0].Text);
+                NoKeyIn(console, Room, all[2].Text);
+
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+
+        }
+
+        #endregion
+
+        #region AFileThatArrivesEncrypted_IsShownAsOne()
+
+        /// <summary>
+        /// A file whose address arrives encrypted is shown as a file, and without
+        /// its key - like one whose address arrives in the clear.
+        /// </summary>
+        [Test]
+        public async Task AFileThatArrivesEncrypted_IsShownAsOne()
+        {
+
+            await using var console  = await AliceAsync();
+            await using var bob      = await BobAsync();
+
+            FilesAreFetchedOverHTTPS();
+
+            Assert.That(await bob.EnableOmemoAsync(new OmemoMemoryStore()), Is.True);
+            await console.TypeAsync("/omemo on", "[+] OMEMO on");
+
+            using var content = new MemoryStream([1, 2, 3, 4]);
+
+            var sent = await bob.SendOmemoFileAsync(Alice, content, "plan.pdf");
+
+            Assert.That(sent.Sent, Is.True);
+            await console.ShowsAsync("[encrypted file] https://");
+
+            Assert.That(console.Shown, Does.Not.Contain(sent.Upload.Url!.Fragment.TrimStart('#')));
 
         }
 
