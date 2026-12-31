@@ -781,7 +781,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
                 if (store is null)
                 {
-                    log.Media(PeerJID, DateTime.Now, $"not fetched (no --storeChatMedia): {WithoutKey(link)}");
+                    log.Media(PeerJID, DateTime.Now, $"not fetched (no --storeChatMedia): {link.AbsoluteUri}");
                     continue;
                 }
 
@@ -792,7 +792,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
                     var receivedAt  = DateTime.Now;
                     var outcome     = await store.FetchAsync(PeerJID, url, receivedAt);
 
-                    log.Media(PeerJID, DateTime.Now, $"{outcome}  <- {WithoutKey(url)}");
+                    log.Media(PeerJID, DateTime.Now, $"{outcome}  <- {url.AbsoluteUri}");
 
                 });
 
@@ -800,22 +800,6 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole
 
         }
 
-
-        /// <summary>
-        /// The URL as it may be written down.
-        /// </summary>
-        /// <remarks>
-        /// An aesgcm URL carries the key to the file in its fragment (XEP-0454).
-        /// The decrypted file lies in the same directory as this log, so the key
-        /// unlocks nothing that is not already open - but a key that need not be
-        /// written down should not be written down. It also travels further than
-        /// the file: a log is quoted, pasted into a bug report, sent on.
-        /// </remarks>
-        private static String WithoutKey(Uri URL)
-
-            => URL.Scheme.Equals(AesGcmUrl.Scheme, StringComparison.OrdinalIgnoreCase)
-                   ? $"{AesGcmUrl.ToHttps(URL)} (aesgcm, key not recorded)"
-                   : URL.AbsoluteUri;
 
         #endregion
 

@@ -123,6 +123,33 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
 
         #endregion
 
+        #region WithoutKeys(Text)
+
+        /// <summary>
+        /// An address that carries a key, wherever it stands in a text.
+        /// </summary>
+        private static readonly Regex encryptedFilePattern =
+            new(@"aesgcm://([^\s<>""#]*)#[^\s<>""]*",
+                RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        /// <summary>
+        /// The text as it may be written down: the address of an encrypted file
+        /// without its key.
+        /// </summary>
+        /// <remarks>
+        /// An aesgcm address carries the key to the file in its fragment
+        /// (XEP-0454). A log travels further than the file: it is quoted, pasted
+        /// into a bug report, sent on.
+        ///
+        /// By the text and not by whether the address can be read: a key behind an
+        /// address with a mistake in it is a key all the same.
+        /// </remarks>
+        public static String WithoutKeys(String Text)
+
+            => encryptedFilePattern.Replace(Text, "https://$1 (aesgcm, key not recorded)");
+
+        #endregion
+
         #region TrimTrailingPunctuation(Text)
 
         /// <summary>

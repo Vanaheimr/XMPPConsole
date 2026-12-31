@@ -76,6 +76,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
     /// as <c>\n</c> and a backslash as <c>\\</c>, which is reversible, and the
     /// header of every file says so.
     ///
+    /// <b>No key of a file.</b> The address of an encrypted file carries one, and
+    /// is written without it whoever said it - here, because everything that is
+    /// written comes through here. It used to be left out only of the line about
+    /// the file, and stood in the message above that.
+    ///
     /// <b>Nothing here may take the console down.</b> A chat log is a
     /// convenience; a full disk, a directory gone missing or a file locked by a
     /// backup must cost the log line and nothing further. Every write is
@@ -255,7 +260,7 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.ChatLogs
                                      "  ",
                                      Escape(Actor),
                                      "  ",
-                                     Escape(Text));
+                                     Escape(MediaLinks.WithoutKeys(Text)));
 
             try
             {

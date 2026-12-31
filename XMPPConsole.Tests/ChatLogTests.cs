@@ -272,6 +272,48 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
 
         #endregion
 
+        #region TheKeyOfAFile_IsNotWrittenDown(Text, Written)
+
+        /// <summary>
+        /// The address of an encrypted file is written without its key, whoever
+        /// said it and whatever stands around it.
+        /// </summary>
+        [TestCase("aesgcm://up.example.org/x/plan.pdf#KEY",            "https://up.example.org/x/plan.pdf (aesgcm, key not recorded)")]
+        [TestCase("AESGCM://up.example.org/plan.pdf#KEY",              "https://up.example.org/plan.pdf (aesgcm, key not recorded)")]
+        [TestCase("aesgcm://a.example/1#KEY and aesgcm://b.example/2#KEY",
+                  "https://a.example/1 (aesgcm, key not recorded) and https://b.example/2 (aesgcm, key not recorded)")]
+        [TestCase("look (_aesgcm://a.example/1#KEY)",                  "look (_https://a.example/1 (aesgcm, key not recorded)")]
+        [TestCase("aesgcm://no host at all, aesgcm://#KEY",            "aesgcm, key not recorded")]
+        [TestCase("https://example.org/page#KEYWORD",                  "https://example.org/page#KEYWORD")]
+        public void TheKeyOfAFile_IsNotWrittenDown(String Text, String Written)
+        {
+
+            var key   = new String('a', 88);
+            var log   = new ChatLogWriter(root, _ => { });
+            var when  = new DateTime(2026, 12, 31, 12, 0, 0);
+
+            log.Message("bob@example.org", when, ChatLogKind.Incoming, "bob@example.org", Text.Replace("#KEY", "#" + key), "encrypted");
+            log.Media  ("bob@example.org", when, Text.Replace("#KEY", "#" + key));
+
+            var lines = File.ReadAllLines(ChatLogPaths.LogFileFor(root, "bob@example.org", when)).
+                             Where(line => !line.StartsWith('#')).
+                             ToArray();
+
+            Assert.Multiple(() =>
+            {
+
+                Assert.That(lines, Has.Length.EqualTo(2));
+                Assert.That(lines, Has.All.Contains(Written.Replace("#KEY", "#" + key)));
+
+                if (Text.Contains("aesgcm://", StringComparison.OrdinalIgnoreCase))
+                    Assert.That(lines, Has.None.Contains(key));
+
+            });
+
+        }
+
+        #endregion
+
         #region AFailingWrite_IsReportedOnceAndDoesNotThrow()
 
         /// <summary>

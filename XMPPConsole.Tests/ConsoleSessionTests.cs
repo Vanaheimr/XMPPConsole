@@ -1606,7 +1606,11 @@ namespace org.GraphDefined.Vanaheimr.XMPPConsole.Tests
             Assert.That(sent.Sent, Is.True);
             await console.ShowsAsync("[encrypted file] https://");
 
-            Assert.That(console.Shown, Does.Not.Contain(sent.Upload.Url!.Fragment.TrimStart('#')));
+            // Written before it is shown, and beside that a line about the file.
+            Assert.That(console.LogOf("bob@localhost"),
+                        Has.Some.Contains("  <  bob@localhost  https://").And.Contains("key not recorded"));
+
+            NoKeyIn(console, "bob@localhost", sent.Upload.Url!.OriginalString);
 
         }
 

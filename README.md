@@ -5,8 +5,8 @@
 
 Two badges, and the difference between them is which library they build
 against. **CI** gates every push on the revisions `libs/` pins — what a fresh
-`git clone --recurse-submodules` produces — on Windows and Debian 13: **157 of
-157, nothing skipped**, on both. **Nightly** runs the same suite on the same two
+`git clone --recurse-submodules` produces — on Windows and Debian 13: **163 of
+163, nothing skipped**, on both. **Nightly** runs the same suite on the same two
 platforms with the five submodules moved to master, because a push to
 Ratatoskr does not touch this repository and the pins keep the gate green
 through any amount of movement underneath. Red there and green here means the
@@ -379,7 +379,9 @@ so what counts as a shared file is deliberately narrow:
 - `aesgcm://` always. That scheme exists for nothing else ([XEP-0454][xep0454]);
   the URL carries the key. The file is downloaded, decrypted with the key from
   the URL fragment and stored in the clear — the fragment itself is never
-  written to the log and never sent to the server.
+  written to the log and never sent to the server. That holds for every line of
+  the log, and without `--storeChatMedia` too, so **a file that was not fetched
+  cannot be opened from the log later on**.
 - `https://` only when the message is nothing but that one URL. That is how a
   client hands over an upload ([XEP-0363][xep0363]): the body repeats the URL
   because the receiver may not read the `jabber:x:oob` element beside it. A
